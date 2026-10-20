@@ -1,0 +1,25 @@
+[Unit]
+Description=CyberGov Linux telemetry agent
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=cybergov-agent
+Group=cybergov-agent
+ExecStart=/usr/bin/python3 -u /opt/cybergov-agent/cybergov_agent.py run --config /etc/cybergov-agent/agent.json
+Restart=on-failure
+RestartSec=15
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

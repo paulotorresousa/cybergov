@@ -1,0 +1,9 @@
+# Perfil leve para o laboratório acadêmico.
+# Mantém as métricas exigidas e reduz a retenção local do Prometheus.
+services:
+  prometheus:
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=3d
+      - --storage.tsdb.retention.size=2GB

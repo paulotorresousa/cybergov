@@ -1,0 +1,96 @@
+{
+  "annotations": {"list": []},
+  "editable": true,
+  "panels": [
+    {
+      "type": "stat", "title": "Serviços disponíveis", "id": 1,
+      "gridPos": {"h": 7, "w": 8, "x": 0, "y": 0},
+      "targets": [{"expr": "sum(probe_success)", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "short", "thresholds": {"mode": "absolute", "steps": [{"color": "red"}, {"color": "green", "value": 2}]}}}
+    },
+    {
+      "type": "stat", "title": "Disponibilidade", "id": 2,
+      "gridPos": {"h": 7, "w": 8, "x": 8, "y": 0},
+      "targets": [{"expr": "100 * avg(probe_success)", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "percent", "thresholds": {"mode": "absolute", "steps": [{"color": "red"}, {"color": "yellow", "value": 99}, {"color": "green", "value": 99.5}]}}}
+    },
+    {
+      "type": "stat", "title": "Latência média", "id": 3,
+      "gridPos": {"h": 7, "w": 8, "x": 16, "y": 0},
+      "targets": [{"expr": "avg(probe_duration_seconds)", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "s", "thresholds": {"mode": "absolute", "steps": [{"color": "green"}, {"color": "yellow", "value": 0.3}, {"color": "red", "value": 0.5}]}}}
+    },
+    {
+      "type": "timeseries", "title": "Disponibilidade por serviço", "id": 4,
+      "gridPos": {"h": 9, "w": 12, "x": 0, "y": 7},
+      "targets": [{"expr": "probe_success", "legendFormat": "{{instance}}", "refId": "A"}],
+      "fieldConfig": {"defaults": {"min": 0, "max": 1}}
+    },
+    {
+      "type": "timeseries", "title": "Latência por serviço", "id": 5,
+      "gridPos": {"h": 9, "w": 12, "x": 12, "y": 7},
+      "targets": [{"expr": "probe_duration_seconds", "legendFormat": "{{instance}}", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "s"}}
+    },
+    {
+      "type": "timeseries", "title": "CPU do servidor", "id": 6,
+      "gridPos": {"h": 9, "w": 12, "x": 0, "y": 16},
+      "targets": [{"expr": "100 * (1 - avg(rate(node_cpu_seconds_total{mode=\"idle\"}[2m])))", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100}}
+    },
+    {
+      "type": "timeseries", "title": "Memória do servidor", "id": 7,
+      "gridPos": {"h": 9, "w": 12, "x": 12, "y": 16},
+      "targets": [{"expr": "100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100}}
+    },
+    {
+      "type": "gauge", "title": "Armazenamento utilizado", "id": 8,
+      "gridPos": {"h": 8, "w": 6, "x": 0, "y": 25},
+      "targets": [{"expr": "max(100 * (1 - node_filesystem_avail_bytes{mountpoint=\"/\",fstype!~\"tmpfs|overlay\"} / node_filesystem_size_bytes{mountpoint=\"/\",fstype!~\"tmpfs|overlay\"}))", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100, "thresholds": {"mode": "absolute", "steps": [{"color": "green"}, {"color": "yellow", "value": 70}, {"color": "red", "value": 85}]}}}
+    },
+    {
+      "type": "stat", "title": "PostgreSQL disponível", "id": 9,
+      "gridPos": {"h": 8, "w": 6, "x": 6, "y": 25},
+      "targets": [{"expr": "pg_up", "refId": "A"}],
+      "fieldConfig": {"defaults": {"mappings": [{"type": "value", "options": {"0": {"text": "INDISPONÍVEL", "color": "red"}, "1": {"text": "DISPONÍVEL", "color": "green"}}}], "color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "red"}, {"color": "green", "value": 1}]}}}
+    },
+    {
+      "type": "stat", "title": "Requisições da API", "id": 10,
+      "gridPos": {"h": 8, "w": 6, "x": 12, "y": 25},
+      "targets": [{"expr": "sum(increase(cybergov_http_requests_total[1h]))", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "short", "decimals": 0}}
+    },
+    {
+      "type": "stat", "title": "Alertas ativos", "id": 11,
+      "gridPos": {"h": 8, "w": 6, "x": 18, "y": 25},
+      "targets": [{"expr": "sum(ALERTS{alertstate=\"firing\"}) or vector(0)", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "short", "decimals": 0, "thresholds": {"mode": "absolute", "steps": [{"color": "green"}, {"color": "red", "value": 1}]}}}
+    },
+    {
+      "type": "timeseries", "title": "Requisições e erros da API", "id": 12,
+      "gridPos": {"h": 9, "w": 12, "x": 0, "y": 33},
+      "targets": [
+        {"expr": "sum(rate(cybergov_http_requests_total[5m]))", "legendFormat": "requisições/s", "refId": "A"},
+        {"expr": "sum(rate(cybergov_http_requests_total{status=~\"5..\"}[5m]))", "legendFormat": "erros 5xx/s", "refId": "B"}
+      ],
+      "fieldConfig": {"defaults": {"unit": "reqps", "min": 0}}
+    },
+    {
+      "type": "timeseries", "title": "CPU por contêiner", "id": 13,
+      "gridPos": {"h": 9, "w": 12, "x": 12, "y": 33},
+      "targets": [{"expr": "sum by (name) (rate(container_cpu_usage_seconds_total{name!=\"\"}[5m])) * 100", "legendFormat": "{{name}}", "refId": "A"}],
+      "fieldConfig": {"defaults": {"unit": "percent", "min": 0}}
+    }
+  ],
+  "refresh": "15s",
+  "schemaVersion": 39,
+  "tags": ["cybergov", "sprint-1"],
+  "templating": {"list": []},
+  "time": {"from": "now-1h", "to": "now"},
+  "timezone": "browser",
+  "title": "CyberGov — Operação",
+  "uid": "cybergov-operacao",
+  "version": 2
+}

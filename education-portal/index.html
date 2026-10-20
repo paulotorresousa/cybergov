@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Instituto Horizonte | Portal Acadêmico</title>
+  <style>
+    :root{--ink:#18324a;--blue:#2468d8;--pale:#f1f6ff;--green:#1e9d72;--red:#c84455}*{box-sizing:border-box}body{margin:0;font-family:Inter,system-ui,sans-serif;color:var(--ink);background:var(--pale)}header{height:72px;background:white;display:flex;align-items:center;justify-content:space-between;padding:0 7vw;border-bottom:1px solid #dce6f5}.brand{font-size:20px;font-weight:800}.brand span{color:var(--blue)}nav a{margin-left:28px;color:#536b82;text-decoration:none}main{min-height:calc(100vh - 72px);display:grid;grid-template-columns:1.2fr .8fr;align-items:center;gap:8vw;padding:7vw}.eyebrow{color:var(--blue);font-size:12px;font-weight:800;letter-spacing:.13em}h1{font-size:clamp(38px,5vw,66px);letter-spacing:-.045em;line-height:1.02;margin:18px 0}p{color:#5b7288;font-size:18px;line-height:1.6}.card{background:white;padding:34px;border-radius:22px;box-shadow:0 20px 70px rgba(35,78,130,.14)}.status{display:flex;align-items:center;gap:12px;padding:14px;border-radius:11px;background:#eaf9f3;color:var(--green);font-weight:700}.dot{width:10px;height:10px;border-radius:50%;background:var(--green)}form{display:grid;gap:12px;margin-top:22px}label{font-size:12px;font-weight:700;color:#526b83}input{width:100%;padding:13px;border:1px solid #ccd9e8;border-radius:9px;font:inherit}button{border:0;padding:14px;border-radius:9px;background:var(--blue);color:white;font-weight:800;cursor:pointer}.hint{font-size:12px;background:#f4f7fb;padding:12px;border-radius:8px;color:#61768a}.message{font-size:13px;min-height:20px;margin-top:12px}.message.ok{color:var(--green)}.message.error{color:var(--red)}@media(max-width:760px){nav{display:none}main{grid-template-columns:1fr;padding:50px 24px}}
+  </style>
+</head>
+<body>
+  <header><div class="brand">Instituto <span>Horizonte</span></div><nav><a href="#">Cursos</a><a href="#">Calendário</a><a href="#">Área do aluno</a></nav></header>
+  <main>
+    <section><div class="eyebrow">PORTAL ACADÊMICO</div><h1>Aprender transforma horizontes.</h1><p>Ambiente educacional fictício usado pelo laboratório CyberGov para monitorar disponibilidade, desempenho e segurança.</p><a class="button" href="#">Acessar ambiente virtual</a></section>
+    <aside class="card"><div class="status"><span class="dot"></span>Ambiente acadêmico disponível</div><form id="login"><label>USUÁRIO</label><input name="username" autocomplete="username" placeholder="aluno.demo" required><label>SENHA</label><input name="password" type="password" autocomplete="current-password" required><button>Entrar no portal</button></form><div class="hint">Conta fictícia: aluno.demo / CyberGov2026!</div><div id="message" class="message"></div></aside>
+  </main>
+  <script>
+    document.getElementById('login').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const form = new FormData(event.target);
+      const response = await fetch('/api/auth/login', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({username:form.get('username'),password:form.get('password')})});
+      const data = await response.json();
+      const message = document.getElementById('message');
+      message.textContent = data.message;
+      message.className = `message ${response.ok ? 'ok' : 'error'}`;
+    });
+  </script>
+</body>
+</html>

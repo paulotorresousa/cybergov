@@ -1,0 +1,20 @@
+groups:
+  - name: cybergov-sprint1
+    rules:
+      - alert: ServicoIndisponivel
+        expr: probe_success == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Servico indisponivel: {{ $labels.instance }}"
+          description: "O teste externo falhou continuamente por mais de um minuto."
+
+      - alert: UsoElevadoDeCPU
+        expr: 100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[2m]))) > 80
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Uso elevado de CPU em {{ $labels.instance }}"
+          description: "O uso medio de CPU permaneceu acima de 80% por tres minutos."

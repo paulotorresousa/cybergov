@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>CyberGov | Security Operations</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/tabs.css">
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-mark">C</span><div><strong>CyberGov</strong><small>Security Operations</small></div></div>
+    <nav>
+      <a class="active" href="#overview" data-view="overview">Visão geral</a>
+      <a href="#services" data-view="services">Monitoramento</a>
+      <a href="#assets" data-view="assets">Ativos</a>
+      <a href="#vulnerabilities" data-view="vulnerabilities">Vulnerabilidades</a>
+      <a href="#infrastructure" data-view="infrastructure">Infraestrutura</a>
+      <a href="#security" data-view="security">Segurança</a>
+    </nav>
+    <div class="sidebar-foot"><span class="pulse"></span> Coleta a cada 15 segundos</div>
+  </aside>
+
+  <main>
+    <header>
+      <div><p class="eyebrow">OPERAÇÃO CYBERGOV</p><h1 id="page-title">Centro de Governança</h1><p id="page-subtitle" class="subtitle">Disponibilidade, desempenho e segurança em uma única visão.</p></div>
+      <div class="live"><span class="pulse"></span><div><strong>Painel de monitoramento</strong><small id="updated">Aguardando dados...</small></div></div>
+    </header>
+
+    <section class="command-bar" aria-label="Resumo operacional sempre visível">
+      <article><span class="command-icon services-icon"></span><div><small>Serviços disponíveis</small><strong id="global-services">—</strong><em id="global-services-detail">Consultando</em></div></article>
+      <article><span class="command-icon agents-icon"></span><div><small>Agentes online</small><strong id="global-agents">—</strong><em id="global-agents-detail">Consultando</em></div></article>
+      <article><span class="command-icon shield-icon"></span><div><small>Proteção vinculada</small><strong id="global-protection">—</strong><em id="global-protection-detail">Consultando</em></div></article>
+      <article><span class="command-icon alerts-icon"></span><div><small>Alertas ativos</small><strong id="global-alerts">—</strong><em id="global-alerts-detail">Consultando</em></div></article>
+    </section>
+
+    <section id="overview" class="view active">
+      <div class="metric-grid">
+        <article class="metric primary"><span>Saúde geral</span><strong id="health">—</strong><small id="health-detail">Consultando serviços</small></article>
+        <article class="metric"><span>Disponibilidade</span><strong id="availability">—</strong><small>Meta ≥ 99,5%</small></article>
+        <article class="metric"><span>Latência média</span><strong id="latency">—</strong><small>Meta &lt; 300 ms</small></article>
+        <article class="metric"><span>Alertas ativos</span><strong id="alerts">—</strong><small id="alert-detail">Prometheus</small></article>
+      </div>
+      <div class="two-columns overview-cards">
+        <article class="panel"><p class="eyebrow">COBERTURA ATUAL</p><h2>Dados realmente conectados</h2><div class="visibility-grid"><div><strong id="external-count">—</strong><span>serviços externos</span></div><div><strong id="agent-online-count">—</strong><span>agentes online</span></div><div><strong id="protected-count">—</strong><span>ativos vinculados à segurança</span></div></div><p class="panel-copy">As contagens vêm do inventário cadastrado e do último estado recebido. Ausência de dados não é tratada como estado saudável.</p></article>
+        <article class="panel"><p class="eyebrow">PRÓXIMA AÇÃO</p><h2>Prioridade operacional</h2><p id="executive-action" class="panel-copy">Aguardando avaliação automática.</p></article>
+      </div>
+      <article class="panel overview-monitor"><div class="panel-title"><div><p class="eyebrow">PANORAMA EM TEMPO REAL</p><h2>Estado dos serviços monitorados</h2></div><span class="source-badge">Prometheus · Blackbox</span></div><div id="overview-service-list" class="service-list compact-services"><p class="empty">Consultando serviços...</p></div></article>
+    </section>
+
+    <section id="services" class="view">
+      <article class="panel"><div class="panel-title"><div><p class="eyebrow">VERIFICAÇÃO EXTERNA</p><h2>Serviços HTTP e TCP</h2></div><span class="source-badge">Prometheus · Blackbox</span></div><p class="panel-copy">Mostra disponibilidade e duração da última verificação consultada. Latência não representa segurança, capacidade ou experiência completa do usuário.</p><div id="service-list" class="service-list"><p class="empty">Carregando serviços...</p></div></article>
+      <article class="panel"><div class="panel-title"><div><p class="eyebrow">COLETA INTERNA</p><h2>Servidores com agente</h2></div></div><p class="panel-copy">O estado indica a comunicação do agente. Sem comunicação não significa necessariamente que o servidor está desligado. Recursos disponíveis na aba Infraestrutura; vulnerabilidades ainda não avaliadas.</p><div id="server-status-list" class="asset-list"><p class="empty">Carregando servidores...</p></div></article>
+    </section>
+
+    <section id="assets" class="view">
+      <div class="two-columns asset-layout">
+        <article class="panel">
+          <div class="panel-title"><div><p class="eyebrow">INVENTÁRIO</p><h2>Ativos cadastrados</h2></div><span id="asset-count" class="badge">0 ativos</span></div>
+          <div id="asset-list" class="asset-list"><p class="empty">Carregando inventário...</p></div>
+        </article>
+        <article class="panel">
+          <div class="panel-title"><div><p class="eyebrow">ONBOARDING</p><h2>Adicionar ativo</h2></div></div>
+          <form id="asset-form" class="asset-form">
+            <label>Token administrativo<input id="admin-token" type="password" autocomplete="off" required placeholder="Definido no arquivo .env"></label>
+            <label>Nome do ativo<input name="name" required maxlength="80" placeholder="Servidor acadêmico"></label>
+            <div class="form-row"><label>Tipo<select name="asset_type"><option value="server">Servidor</option><option value="iot">Dispositivo IoT</option><option value="web">Portal web</option><option value="api">API</option><option value="database">Banco de dados</option><option value="network">Rede</option><option value="other">Outro</option></select></label><label>Criticidade<select name="criticality"><option value="critical">Crítica</option><option value="high">Alta</option><option value="medium">Média</option><option value="low">Baixa</option></select></label></div>
+            <label>Responsável<input name="owner" required maxlength="80" placeholder="Equipe de Infraestrutura"></label>
+            <label>Perfil de proteção<select id="protection-profile" name="protection_profile"><option value="basic">Disponibilidade de serviço</option><option value="server">Proteção de servidor</option></select></label>
+            <div id="profile-description" class="profile-description">Disponibilidade e latência do destino cadastrado, sem necessidade de agente.</div>
+            <label>Modo de coleta<select id="monitor-profile" name="monitor_profile"><option value="agent">Servidor com agente — sem porta</option><option value="http">Serviço HTTP/HTTPS</option><option value="tcp">Serviço TCP</option></select></label>
+            <label>IP, hostname ou destino<input id="asset-target" name="target" required placeholder="192.168.1.50 ou servidor-academico"></label>
+            <button type="submit">Adicionar ao monitoramento</button>
+          </form>
+          <p id="asset-message" class="form-message"></p>
+        </article>
+      </div>
+    </section>
+
+    <section id="vulnerabilities" class="view">
+      <div class="metric-grid vulnerability-metrics">
+        <article class="metric primary"><span>Riscos críticos</span><strong id="critical-risks">—</strong><small>Último ativo consultado</small></article>
+        <article class="metric"><span>Vulnerabilidades encontradas</span><strong id="vulnerability-total">—</strong><small>Último ativo consultado</small></article>
+        <article class="metric"><span>Última consulta</span><strong id="last-security-query">—</strong><small>Resultado obtido diretamente da engine</small></article>
+      </div>
+      <article class="panel"><div class="panel-title"><div><p class="eyebrow">AVALIAÇÃO DE SEGURANÇA</p><h2>Vulnerabilidades por ativo</h2></div><span class="source-badge">Wazuh Indexer</span></div><p class="panel-copy">Os indicadores acima refletem somente o último servidor consultado na aba Segurança. Um resultado vazio só é válido quando o agente está conectado e a engine concluiu a consulta.</p><div class="empty-state"><strong>Consulte um ativo protegido</strong><span>O painel não presume ausência de vulnerabilidades quando a fonte está desconectada ou ainda não produziu índices.</span></div></article>
+    </section>
+
+    <section id="infrastructure" class="view">
+      <article class="panel"><div class="panel-title"><div><p class="eyebrow">COLETA NOS ATIVOS CADASTRADOS</p><h2>Recursos dos servidores</h2></div><span class="source-badge">Agente CyberGov</span></div><p class="panel-copy">Cada cartão mostra CPU, memória, disco, sistema detectado e horário do último heartbeat. Quando o agente está offline, os valores permanecem identificados como históricos.</p><div id="agent-hosts" class="asset-list"><p class="empty">Consultando servidores...</p></div></article>
+    </section>
+
+    <section id="security" class="view">
+      <article class="panel"><div class="panel-title"><div><p class="eyebrow">SEGURANÇA DOS ATIVOS</p><h2>Vulnerabilidades e eventos por servidor</h2></div><span class="source-badge">Wazuh Manager + Indexer</span></div><p class="panel-copy">A proteção é vinculada pelo instalador CyberGov. A consulta combina estado do agente, inventário de vulnerabilidades e eventos recentes; consultar não corrige o servidor automaticamente.</p><form class="asset-form"><label>Ativo<select id="security-asset" required></select></label><button id="security-query" type="button">Consultar resultados do ativo</button></form><p id="security-message" class="panel-copy">Escolha um servidor protegido para consultar.</p><div id="security-results" class="asset-list"><p class="empty">Escolha um ativo e consulte. Ausência de dados nunca é apresentada como ausência de risco.</p></div></article>
+    </section>
+
+    <div id="error" class="error" hidden>Não foi possível consultar a telemetria. Tentaremos novamente automaticamente.</div>
+  </main>
+  <dialog id="agent-dialog" class="agent-dialog">
+    <h2>Instalar proteção CyberGov</h2>
+    <p class="panel-copy">Um único instalador configura infraestrutura, inventário, eventos e vulnerabilidades. Execute somente no servidor autorizado. O código expira em 15 minutos e funciona uma vez.</p>
+    <label>ID do ativo<input id="enrollment-id" readonly></label>
+    <label>Código temporário de instalação<input id="enrollment-token" readonly type="password"></label>
+    <button id="toggle-agent-token" type="button">Mostrar/ocultar código</button>
+    <p class="panel-copy">Baixe o instalador e execute o comando. Ele solicitará esse código sem exibi-lo e habilitará os serviços no boot.</p>
+    <pre id="enrollment-commands"></pre>
+    <p class="panel-copy">Se o endereço usar HTTP, o código trafegará sem criptografia. Para operação segura, publique o CyberGov com HTTPS confiável antes de matricular servidores.</p>
+    <button id="close-agent-dialog" type="button">Fechar</button>
+  </dialog>
+  <script src="/app.js"></script>
+</body>
+</html>

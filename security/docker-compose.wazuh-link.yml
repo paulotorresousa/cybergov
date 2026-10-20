@@ -1,0 +1,3 @@
+# Compatibilidade com comandos antigos. A rede da engine agora faz parte do
+# Compose principal para não ser perdida quando a API é recriada isoladamente.
+services: {}
