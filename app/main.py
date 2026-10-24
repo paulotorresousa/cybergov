@@ -13,7 +13,7 @@ import psycopg
 from flask import Flask, jsonify, request
 from prometheus_client import Counter, Histogram, Gauge, generate_latest, CONTENT_TYPE_LATEST
 from agent_protocol import validate_snapshot
-from wazuh_connector import (asset_findings, indexer_status, manager_agent_status,
+from wazuh_connector import (asset_findings, network_asset_findings, indexer_status, manager_agent_status,
                              manager_create_agent, manager_agent_key, manager_status,
                              WazuhError)
 
@@ -57,6 +57,18 @@ def prometheus_query(expression):
         payload = json.load(response)
     if payload.get("status") != "success":
         raise RuntimeError("Prometheus retornou uma consulta sem sucesso")
+    return payload["data"]["result"]
+
+
+def prometheus_query_range(expression, start, end, step):
+    base_url = os.environ.get("PROMETHEUS_URL", "http://prometheus:9090")
+    query = urllib.parse.urlencode({
+        "query": expression, "start": int(start), "end": int(end), "step": int(step),
+    })
+    with urllib.request.urlopen(f"{base_url}/api/v1/query_range?{query}", timeout=6) as response:
+        payload = json.load(response)
+    if payload.get("status") != "success":
+        raise RuntimeError("Prometheus retornou uma consulta histórica sem sucesso")
     return payload["data"]["result"]
 
 
@@ -108,6 +120,9 @@ def ensure_assets():
                 cursor.execute("ALTER TABLE monitored_assets ADD COLUMN IF NOT EXISTS enrollment_token_hash TEXT")
                 cursor.execute("ALTER TABLE monitored_assets ADD COLUMN IF NOT EXISTS enrollment_expires_at TIMESTAMPTZ")
                 cursor.execute("ALTER TABLE monitored_assets ADD COLUMN IF NOT EXISTS enrollment_used_at TIMESTAMPTZ")
+                cursor.execute("ALTER TABLE monitored_assets ADD COLUMN IF NOT EXISTS snmp_enabled BOOLEAN NOT NULL DEFAULT FALSE")
+                cursor.execute("ALTER TABLE monitored_assets ADD COLUMN IF NOT EXISTS snmp_module VARCHAR(40) NOT NULL DEFAULT 'if_mib'")
+                cursor.execute("ALTER TABLE monitored_assets ADD COLUMN IF NOT EXISTS snmp_auth_profile VARCHAR(40) NOT NULL DEFAULT 'public_v2'")
                 cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS monitored_assets_wazuh_id ON monitored_assets(wazuh_agent_id) WHERE wazuh_agent_id IS NOT NULL")
                 cursor.execute("SELECT count(*) FROM monitored_assets")
                 if cursor.fetchone()[0] == 0:
@@ -128,13 +143,23 @@ def sync_asset_targets():
     os.makedirs(targets_directory, exist_ok=True)
     with database_connection() as connection:
         with connection.cursor() as cursor:
-            cursor.execute("SELECT id,name,asset_type,target,monitor_profile,criticality FROM monitored_assets WHERE active ORDER BY name")
+            cursor.execute("SELECT id,name,asset_type,target,monitor_profile,criticality,snmp_enabled,snmp_module,snmp_auth_profile FROM monitored_assets WHERE active ORDER BY name")
             rows = cursor.fetchall()
-    payload = []
-    for asset_id, name, asset_type, target, profile, criticality in rows:
-        if profile == "agent":
+    blackbox_payload = []
+    snmp_payload = []
+    for asset_id, name, asset_type, target, profile, criticality, snmp_enabled, snmp_module, snmp_auth in rows:
+        if snmp_enabled:
+            snmp_payload.append({
+                "targets": [target],
+                "labels": {
+                    "asset_id": str(asset_id), "asset_name": name,
+                    "asset_type": asset_type, "criticality": criticality,
+                    "module": snmp_module, "auth": snmp_auth,
+                },
+            })
+        if profile in {"agent", "syslog"}:
             continue
-        payload.append({
+        blackbox_payload.append({
             "targets": [target],
             "labels": {
                 "asset_id": str(asset_id), "asset_name": name,
@@ -142,11 +167,12 @@ def sync_asset_targets():
                 "module": "http_2xx" if profile == "http" else "tcp_connect",
             },
         })
-    temporary = os.path.join(targets_directory, "blackbox.json.tmp")
-    destination = os.path.join(targets_directory, "blackbox.json")
-    with open(temporary, "w", encoding="utf-8") as target_file:
-        json.dump(payload, target_file, ensure_ascii=False, indent=2)
-    os.replace(temporary, destination)
+    for filename, payload in (("blackbox.json", blackbox_payload), ("snmp.json", snmp_payload)):
+        temporary = os.path.join(targets_directory, f"{filename}.tmp")
+        destination = os.path.join(targets_directory, filename)
+        with open(temporary, "w", encoding="utf-8") as target_file:
+            json.dump(payload, target_file, ensure_ascii=False, indent=2)
+        os.replace(temporary, destination)
 
 
 def admin_authorized():
@@ -175,13 +201,14 @@ def validate_asset(payload):
     protection = str(payload.get("protection_profile", "basic")).strip().lower()
     criticality = str(payload.get("criticality", "")).strip().lower()
     owner = str(payload.get("owner", "")).strip()
+    snmp_enabled = payload.get("snmp_enabled") in {True, "true", "on", "1", 1}
     if not 2 <= len(name) <= 80 or not 2 <= len(owner) <= 80:
         raise ValueError("Nome e responsável são obrigatórios.")
     if asset_type not in {"web", "api", "server", "database", "iot", "network", "other"}:
         raise ValueError("Tipo de ativo inválido.")
-    if profile not in {"http", "tcp", "agent"}:
+    if profile not in {"http", "tcp", "agent", "syslog"}:
         raise ValueError("Perfil de monitoramento inválido.")
-    if protection not in {"basic", "server", "web", "iot", "complete"}:
+    if protection not in {"basic", "server", "network", "web", "iot", "complete"}:
         raise ValueError("Perfil de proteção inválido.")
     if criticality not in {"low", "medium", "high", "critical"}:
         raise ValueError("Criticidade inválida.")
@@ -189,13 +216,18 @@ def validate_asset(payload):
         parsed = urllib.parse.urlparse(target)
         if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
             raise ValueError("Informe uma URL HTTP/HTTPS sem credenciais.")
-    elif profile == "agent":
+    elif profile in {"agent", "syslog"}:
         import ipaddress
         try:
             ipaddress.ip_address(target)
         except ValueError:
+            if profile == "syslog":
+                raise ValueError("Informe o IP de origem do pfSense, sem porta ou URL.")
             if not target or len(target) > 253 or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-" for c in target) or not all(label and len(label) <= 63 and not label.startswith('-') and not label.endswith('-') for label in target.split('.')):
-                raise ValueError("Informe somente o IP ou hostname do servidor, sem porta ou URL.")
+                kind = "equipamento" if profile == "syslog" else "servidor"
+                raise ValueError(f"Informe somente o IP ou hostname do {kind}, sem porta ou URL.")
+        if profile == "syslog" and asset_type != "network":
+            raise ValueError("A coleta Syslog deve ser usada com um ativo do tipo Rede / Firewall.")
     else:
         parsed = urllib.parse.urlparse(f"tcp://{target}")
         try:
@@ -204,7 +236,11 @@ def validate_asset(payload):
             valid_port = False
         if not parsed.hostname or not valid_port:
             raise ValueError("Informe o destino TCP como host:porta.")
-    return name, asset_type, target, profile, protection, criticality, owner
+    if snmp_enabled and asset_type not in {"network", "iot", "server"}:
+        raise ValueError("SNMP está disponível para ativos de rede, IoT e servidores compatíveis.")
+    if snmp_enabled and profile not in {"syslog", "agent"}:
+        raise ValueError("Use SNMP como coleta complementar de um equipamento ou servidor cadastrado.")
+    return name, asset_type, target, profile, protection, criticality, owner, snmp_enabled
 
 
 @app.before_request
@@ -244,7 +280,7 @@ def list_assets():
     ensure_assets()
     with database_connection() as connection:
         with connection.cursor() as cursor:
-            cursor.execute("SELECT id,name,asset_type,target,monitor_profile,protection_profile,agent_status,criticality,owner,active,created_at,agent_last_seen,agent_snapshot,agent_token_hash IS NOT NULL,wazuh_agent_id IS NOT NULL FROM monitored_assets ORDER BY created_at")
+            cursor.execute("SELECT id,name,asset_type,target,monitor_profile,protection_profile,agent_status,criticality,owner,active,created_at,agent_last_seen,agent_snapshot,agent_token_hash IS NOT NULL,wazuh_agent_id IS NOT NULL,snmp_enabled,snmp_module FROM monitored_assets ORDER BY created_at")
             rows = cursor.fetchall()
     return jsonify([{
         "id": str(row[0]), "name": row[1], "asset_type": row[2], "target": row[3],
@@ -253,7 +289,8 @@ def list_assets():
         "agent_last_seen": row[11].isoformat() if row[11] else None,
         "agent_snapshot": row[12],
         "agent_state": ('online' if row[11] and time.time() - row[11].timestamp() < 60 else 'offline') if row[13] and row[11] else ('pending' if row[13] else 'not_connected'),
-        "security_state": 'linked' if row[14] else 'not_connected',
+        "security_state": 'linked' if row[14] or row[4] == 'syslog' else 'not_connected',
+        "snmp_enabled": row[15], "snmp_module": row[16],
     } for row in rows])
 
 
@@ -264,13 +301,13 @@ def create_asset():
     try:
         values = validate_asset(request.get_json(silent=True) or {})
         asset_id = uuid.uuid4()
-        name, asset_type, target, profile, protection, criticality, owner = values
+        name, asset_type, target, profile, protection, criticality, owner, snmp_enabled = values
         agent_status = "pending" if protection in {"server", "iot", "complete"} else "not_required"
         with database_connection() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "INSERT INTO monitored_assets (id,name,asset_type,target,monitor_profile,protection_profile,agent_status,criticality,owner) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-                    (asset_id, name, asset_type, target, profile, protection, agent_status, criticality, owner),
+                    "INSERT INTO monitored_assets (id,name,asset_type,target,monitor_profile,protection_profile,agent_status,criticality,owner,snmp_enabled) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                    (asset_id, name, asset_type, target, profile, protection, agent_status, criticality, owner, snmp_enabled),
                 )
             connection.commit()
         sync_asset_targets()
@@ -299,6 +336,25 @@ def delete_asset(asset_id):
     sync_asset_targets()
     clear_agent_metrics(parsed_id)
     return jsonify(message=f"Ativo {deleted[0]} removido do monitoramento.")
+
+
+@app.post('/assets/<uuid:asset_id>/snmp')
+def configure_asset_snmp(asset_id):
+    if not admin_authorized():
+        return jsonify(message='Token administrativo inválido.'), 401
+    enabled = (request.get_json(silent=True) or {}).get('enabled') is True
+    with database_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute("""UPDATE monitored_assets SET snmp_enabled=%s
+                WHERE id=%s AND active AND asset_type IN ('network','iot','server')
+                RETURNING name""", (enabled, asset_id))
+            asset = cursor.fetchone()
+        connection.commit()
+    if not asset:
+        return jsonify(message='Ativo compatível não encontrado.'), 404
+    sync_asset_targets()
+    state = 'habilitada' if enabled else 'desabilitada'
+    return jsonify(message=f'Coleta SNMP {state} para {asset[0]}.')
 
 
 @app.post('/assets/<uuid:asset_id>/agent-token')
@@ -482,6 +538,54 @@ def dashboard_summary():
         return jsonify(error="telemetry_unavailable", message="Métricas temporariamente indisponíveis"), 503
 
 
+@app.get('/assets/<uuid:asset_id>/snmp')
+def snmp_asset_metrics(asset_id):
+    """Return bounded SNMP time series for the native CyberGov charts."""
+    ensure_assets()
+    periods = {'1h': (3600, 60), '6h': (21600, 300), '24h': (86400, 900), '7d': (604800, 3600)}
+    period = request.args.get('period', '1h')
+    if period not in periods:
+        return jsonify(message='Período inválido.'), 400
+    with database_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT name,target,snmp_enabled FROM monitored_assets WHERE id=%s AND active", (asset_id,))
+            asset = cursor.fetchone()
+    if not asset:
+        return jsonify(message='Ativo não encontrado.'), 404
+    if not asset[2]:
+        return jsonify(message='A coleta SNMP não está habilitada neste ativo.'), 409
+    duration, step = periods[period]
+    end = int(time.time())
+    start = end - duration
+    selector = f'asset_id="{asset_id}"'
+    expressions = {
+        'in_bps': f'sum(rate(ifHCInOctets{{{selector}}}[5m])) * 8',
+        'out_bps': f'sum(rate(ifHCOutOctets{{{selector}}}[5m])) * 8',
+        'errors_per_second': f'sum(rate(ifInErrors{{{selector}}}[5m]) + rate(ifOutErrors{{{selector}}}[5m]))',
+    }
+    try:
+        series = {}
+        for name, expression in expressions.items():
+            result = prometheus_query_range(expression, start, end, step)
+            series[name] = [[int(float(point[0])), float(point[1])] for point in (result[0].get('values', []) if result else [])]
+        available = scalar(f'up{{job="snmp",{selector}}}', default=-1)
+        uptime = scalar(f'max(sysUpTime{{{selector}}})', default=-1)
+        interfaces_up = scalar(f'count(ifOperStatus{{{selector}}} == 1)', default=-1)
+        interfaces_down = scalar(f'count(ifOperStatus{{{selector}}} != 1)', default=-1)
+        return jsonify(
+            asset_id=str(asset_id), name=asset[0], target=asset[1], period=period,
+            collected_at=end, source='SNMP via Prometheus',
+            available=None if available < 0 else available == 1,
+            uptime_seconds=None if uptime < 0 else uptime,
+            interfaces_up=None if interfaces_up < 0 else int(interfaces_up),
+            interfaces_down=None if interfaces_down < 0 else int(interfaces_down),
+            series=series,
+        )
+    except Exception as exc:
+        app.logger.warning('Falha ao consultar SNMP: %s', type(exc).__name__)
+        return jsonify(error='snmp_unavailable', message='Telemetria SNMP temporariamente indisponível.'), 503
+
+
 @app.get('/security/assets')
 def security_assets():
     if not admin_authorized():
@@ -489,14 +593,32 @@ def security_assets():
     ensure_assets()
     with database_connection() as connection:
         with connection.cursor() as cursor:
-            cursor.execute('SELECT id,name,owner,wazuh_agent_id FROM monitored_assets WHERE active ORDER BY name')
+            cursor.execute('SELECT id,name,owner,wazuh_agent_id,asset_type,target,monitor_profile FROM monitored_assets WHERE active ORDER BY name')
             rows = cursor.fetchall()
     results = []
     # Uma consulta por ativo selecionado evita bloquear o único worker com toda a frota.
     selected = request.args.get('asset_id', '')
-    for asset_id, name, owner, agent_id in rows:
+    for asset_id, name, owner, agent_id, asset_type, target, monitor_profile in rows:
         item = {'asset_id': str(asset_id), 'name': name, 'owner': owner, 'security_agent_id': agent_id,
-                'state': 'not_linked' if not agent_id else 'linked_not_queried'}
+                'asset_type': asset_type, 'target': target, 'monitor_profile': monitor_profile,
+                'security_mode': 'syslog' if monitor_profile == 'syslog' else 'agent',
+                'state': ('linked_not_queried' if monitor_profile == 'syslog' else
+                          ('not_linked' if not agent_id else 'linked_not_queried'))}
+        if selected == str(asset_id) and monitor_profile == 'syslog':
+            try:
+                item.update(network_asset_findings(target))
+                item['state'] = 'queried'
+                item['queried_at'] = int(time.time())
+                item['notice'] = ('Eventos Syslog consultados no Wazuh por origem do equipamento. '
+                                  'Nenhum evento não comprova que o envio remoto esteja configurado.')
+            except WazuhError as error:
+                reason = str(error)
+                item['reason'] = reason
+                item['state'] = 'waiting_for_data' if reason == 'missing_index' else 'unavailable'
+                item['notice'] = ('Aguardando os primeiros eventos Syslog no Wazuh.' if reason == 'missing_index'
+                                  else 'Não foi possível consultar os eventos de rede; não representa ausência de incidentes.')
+            results.append(item)
+            continue
         if selected == str(asset_id) and agent_id:
             try:
                 item['security_agent'] = manager_agent_status(agent_id)

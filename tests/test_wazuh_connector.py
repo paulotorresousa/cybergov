@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 from wazuh_connector import (_connection_error, indexer_query, asset_findings,
-    normalize_vulnerability, manager_create_agent, manager_agent_key,
+    normalize_vulnerability, normalize_alert, network_asset_findings, manager_create_agent, manager_agent_key,
     manager_agent_status, WazuhError)
 
 
@@ -63,7 +63,38 @@ class WazuhConnectorTests(unittest.TestCase):
             self.assertEqual(query.call_args_list[0].args[1]['query']['term']['agent.id'], '007')
             self.assertEqual(query.call_args_list[0].args[1]['aggs']['severity_counts']['terms']['field'],
                              'vulnerability.severity')
-            self.assertEqual(query.call_args_list[1].args[1]['size'], 20)
+            self.assertEqual(query.call_args_list[1].args[1]['size'], 100)
+
+    def test_authentication_events_are_classified_and_summarized(self):
+        event = normalize_alert({'_source': {'timestamp':'2026-10-23T10:00:00Z',
+            'rule': {'id':'5710', 'level':7, 'description':'sshd: Attempt to login using a non-existent user',
+                     'groups':['authentication_failed','sshd']},
+            'data': {'srcip':'203.0.113.8', 'srcuser':'root'}}})
+        self.assertEqual(event['category'], 'authentication_failure')
+        self.assertEqual(event['source_ip'], '203.0.113.8')
+        self.assertEqual(event['user'], 'root')
+
+    def test_pfsense_gui_success_is_classified_as_accepted_login(self):
+        event = normalize_alert({'_source': {
+            'timestamp':'2026-10-23T23:44:13Z',
+            'rule': {'id':'100500', 'level':3,
+                     'description':'php-fpm: Successful login for user',
+                     'groups':['syslog']},
+            'data': {'srcip':'10.0.0.20', 'srcuser':'admin'}}})
+        self.assertEqual(event['category'], 'authentication_success')
+        self.assertEqual(event['source_ip'], '10.0.0.20')
+        self.assertEqual(event['user'], 'admin')
+
+    def test_network_asset_filters_agentless_syslog_by_sender(self):
+        response = {'hits': {'total': {'value': 1}, 'hits': [{'_source': {
+            'timestamp':'2026-10-23T10:00:00Z', 'rule': {'level':5, 'description':'pfSense firewall block',
+            'groups':['firewall']}, 'data': {'srcip':'198.51.100.9'}}}]}}
+        with patch('wazuh_connector.indexer_query', return_value=response) as query:
+            result = network_asset_findings('192.168.1.1')
+        should = query.call_args.args[1]['query']['bool']['filter'][0]['bool']['should']
+        self.assertIn({'term': {'location': '192.168.1.1'}}, should)
+        self.assertFalse(result['vulnerability_coverage'])
+        self.assertEqual(result['event_summary']['categories']['firewall'], 1)
 
     def test_severity_totals_use_full_index_aggregation(self):
         vulnerability_result = {

@@ -1,0 +1,6 @@
+<!-- CyberGov: pfSense WebGUI authentication events received through remote Syslog. -->
+<decoder name="cybergov-pfsense-webgui-success">
+  <prematch type="pcre2">Successful login for user</prematch>
+  <regex type="pcre2" offset="after_prematch"> '([^']+)' from: ([0-9A-Fa-f:.]+) \(([^)]+)\)</regex>
+  <order>srcuser,srcip,extra_data</order>
+</decoder>

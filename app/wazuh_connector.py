@@ -298,15 +298,100 @@ def normalize_severity(value):
     return names.get(str(value or '').strip().lower(), 'Unknown')
 
 
+def normalize_alert(hit):
+    """Translate one Wazuh alert into a bounded, UI-oriented security event."""
+    source = hit.get('_source', {}) if isinstance(hit, dict) else {}
+    rule = source.get('rule', {}) if isinstance(source.get('rule'), dict) else {}
+    data = source.get('data', {}) if isinstance(source.get('data'), dict) else {}
+    groups = [str(value).lower() for value in rule.get('groups', []) if value]
+    description = str(rule.get('description', '') or 'Evento sem descrição')[:500]
+    searchable = ' '.join(groups + [description.lower()])
+    if any(value in searchable for value in ('authentication_failed', 'authentication failure',
+                                               'invalid user', 'failed password', 'login failed')):
+        category = 'authentication_failure'
+    elif any(value in searchable for value in ('authentication_success', 'accepted password',
+                                                 'login success', 'successful login',
+                                                 'user authentication success',
+                                                 'authentication succeeded')):
+        category = 'authentication_success'
+    elif any(value in searchable for value in ('firewall', 'filterlog', 'packet filter', 'pf_block')):
+        category = 'firewall'
+    elif any(value in searchable for value in ('ids', 'intrusion', 'attack', 'exploit', 'malware')):
+        category = 'intrusion'
+    elif any(value in searchable for value in ('configuration', 'policy', 'sca')):
+        category = 'configuration'
+    else:
+        category = 'other'
+    return {
+        'timestamp': source.get('timestamp'),
+        'level': rule.get('level'),
+        'rule_id': str(rule.get('id', '')),
+        'description': description,
+        'category': category,
+        'source_ip': data.get('srcip') or data.get('src_ip') or data.get('source_ip'),
+        'destination_ip': data.get('dstip') or data.get('dst_ip') or data.get('destination_ip'),
+        'source_port': data.get('srcport') or data.get('src_port'),
+        'destination_port': data.get('dstport') or data.get('dst_port'),
+        'user': data.get('srcuser') or data.get('dstuser') or data.get('user'),
+        'action': data.get('action'),
+    }
+
+
+def summarize_alerts(alerts):
+    categories = {
+        'authentication_failure': 0, 'authentication_success': 0,
+        'firewall': 0, 'intrusion': 0, 'configuration': 0, 'other': 0,
+    }
+    sources = {}
+    for alert in alerts:
+        category = alert.get('category', 'other')
+        categories[category if category in categories else 'other'] += 1
+        source_ip = alert.get('source_ip')
+        if source_ip:
+            sources[str(source_ip)] = sources.get(str(source_ip), 0) + 1
+    top_sources = [{'ip': ip, 'count': count} for ip, count in
+                   sorted(sources.items(), key=lambda item: (-item[1], item[0]))[:5]]
+    return {'total': len(alerts), 'categories': categories, 'top_sources': top_sources}
+
+
+def _alert_results(query, size=100):
+    result = indexer_query('wazuh-alerts*', {
+        'size': size, 'track_total_hits': True,
+        'sort': [{'timestamp': 'desc'}],
+        'query': {'bool': {'filter': [query, {'range': {'timestamp': {'gte': 'now-24h'}}}]}}
+    })
+    alerts = [normalize_alert(hit) for hit in result.get('hits', {}).get('hits', [])]
+    total = result.get('hits', {}).get('total', 0)
+    count = total.get('value', 0) if isinstance(total, dict) else int(total or 0)
+    return {'events_total': count, 'events_truncated': count > size,
+            'event_summary': summarize_alerts(alerts), 'alerts': alerts}
+
+
+def network_asset_findings(source):
+    """Read agentless Syslog alerts for a firewall/network device by its sender address."""
+    if not source or len(source) > 253:
+        raise WazuhError('invalid_security_source')
+    # Wazuh remote-syslog events normally carry the sender in ``location``.
+    # Other common decoded fields are included so the query survives decoder changes.
+    query = {'bool': {'minimum_should_match': 1, 'should': [
+        {'term': {'location': source}},
+        {'term': {'predecoder.hostname': source}},
+        {'term': {'data.srcip': source}},
+    ]}}
+    result = _alert_results(query)
+    result.update({'vulnerability_coverage': False, 'vulnerabilities_total': None,
+                   'truncated': False, 'severity_counts': {}, 'severity_counts_complete': False,
+                   'vulnerabilities': []})
+    return result
+
+
 def asset_findings(agent_id):
     query = {'term': {'agent.id': agent_id}}
     vulnerabilities = indexer_query('wazuh-states-vulnerabilities*', {
         'size': 100, 'track_total_hits': True, 'query': query,
         'aggs': {'severity_counts': {'terms': {
             'field': 'vulnerability.severity', 'size': 10}}}})
-    alerts = indexer_query('wazuh-alerts*', {'size': 20, 'track_total_hits': True,
-        'sort': [{'timestamp': 'desc'}], 'query': {'bool': {'filter': [query,
-            {'range': {'timestamp': {'gte': 'now-24h'}}}]}}})
+    alert_results = _alert_results(query)
     total = vulnerabilities['hits']['total']
     count = total['value'] if isinstance(total, dict) else total
     buckets = vulnerabilities.get('aggregations', {}).get('severity_counts', {}).get('buckets', [])
@@ -318,11 +403,8 @@ def asset_findings(agent_id):
         for hit in vulnerabilities['hits']['hits']:
             severity_counts[normalize_severity(
                 hit.get('_source', {}).get('vulnerability', {}).get('severity'))] += 1
-    return {'vulnerabilities_total': count, 'truncated': count > 100,
+    return {'vulnerability_coverage': True, 'vulnerabilities_total': count, 'truncated': count > 100,
             'severity_counts': severity_counts,
             'severity_counts_complete': bool(buckets) or count == 0,
             'vulnerabilities': [normalize_vulnerability(hit) for hit in vulnerabilities['hits']['hits']],
-            'alerts': [{'timestamp': hit['_source'].get('timestamp'),
-                        'level': hit['_source'].get('rule', {}).get('level'),
-                        'description': hit['_source'].get('rule', {}).get('description', '')}
-                       for hit in alerts['hits']['hits']]}
+            **alert_results}

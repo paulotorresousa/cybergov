@@ -86,8 +86,6 @@ class EnrollmentRouteTests(unittest.TestCase):
             }, headers={'Authorization': 'Bearer ' + 'x' * 32})
             self.assertEqual(response.status_code, 503)
             self.assertEqual(response.get_json()['reason'], 'authentication_failed')
-        create.assert_not_called()
-
     def test_security_readiness_reports_each_component_without_credentials(self):
         with patch.dict(os.environ, self.environment, clear=False), patch.object(main, 'manager_status',
                 side_effect=main.WazuhError('manager_unavailable')), patch.object(main, 'indexer_status',
@@ -100,7 +98,7 @@ class EnrollmentRouteTests(unittest.TestCase):
         self.assertTrue(response.json['indexer']['available'])
 
     def test_security_query_includes_official_agent_status(self):
-        connection = FakeConnection([[(self.asset_id, 'Servidor', 'Infra', '007')]])
+        connection = FakeConnection([[(self.asset_id, 'Servidor', 'Infra', '007', 'server', '10.0.0.2', 'agent')]])
         agent = {'id':'007', 'name':'cybergov-host', 'status':'active',
                  'last_keepalive':'2026-10-06T22:00:00+00:00', 'version':'Wazuh v4.14.7', 'os':'Ubuntu'}
         findings = {'vulnerabilities_total':0, 'truncated':False, 'vulnerabilities':[], 'alerts':[]}

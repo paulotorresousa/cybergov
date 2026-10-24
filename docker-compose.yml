@@ -98,7 +98,7 @@ services:
       - ./monitoring/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
       - asset_targets:/etc/prometheus/targets:ro
       - prometheus_data:/prometheus
-    depends_on: [api, blackbox-exporter, cadvisor, node-exporter, postgres-exporter]
+    depends_on: [api, blackbox-exporter, snmp-exporter, cadvisor, node-exporter, postgres-exporter]
     networks: [monitoring]
 
   blackbox-exporter:
@@ -107,6 +107,11 @@ services:
     volumes:
       - ./monitoring/blackbox/blackbox.yml:/config/blackbox.yml:ro
     command: ["--config.file=/config/blackbox.yml"]
+    networks: [monitoring]
+
+  snmp-exporter:
+    image: prom/snmp-exporter:v0.29.0
+    restart: unless-stopped
     networks: [monitoring]
 
   node-exporter:
@@ -159,22 +164,6 @@ services:
     depends_on: [loki]
     networks: [monitoring]
 
-  grafana:
-    image: grafana/grafana:11.3.0
-    restart: unless-stopped
-    ports:
-      - "3001:3000"
-    environment:
-      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER}
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
-      GF_USERS_ALLOW_SIGN_UP: "false"
-    volumes:
-      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
-      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
-      - grafana_data:/var/lib/grafana
-    depends_on: [prometheus, loki]
-    networks: [monitoring]
-
 networks:
   app:
     internal: true
@@ -187,6 +176,5 @@ volumes:
   asset_targets:
   postgres_data:
   prometheus_data:
-  grafana_data:
   loki_data:
   alloy_data:

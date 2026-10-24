@@ -104,7 +104,7 @@ function resourceCard(label, rawValue, detail) {
   </div>`;
 }
 
-const profileNames = {basic:'Disponibilidade',server:'Servidor protegido'};
+const profileNames = {basic:'Disponibilidade',server:'Servidor protegido',network:'Firewall monitorado'};
 const agentStates = {
   online: ['Agente conectado', 'Dados recebidos nos últimos 60 segundos.'],
   offline: ['Sem comunicação recente', 'Confira o serviço do agente e a conexão com o CyberGov.'],
@@ -114,31 +114,39 @@ const agentStates = {
 const stateLabel = asset => (agentStates[asset.agent_state] || ['Estado desconhecido'])[0];
 const profileDescriptions = {
   basic: 'Disponibilidade e latência do destino cadastrado, sem necessidade de agente.',
-  server: 'CPU, memória, disco, inventário, estado do agente, vulnerabilidades e eventos. Requer o instalador CyberGov.'
+  server: 'CPU, memória, disco, inventário, estado do agente, vulnerabilidades e eventos. Requer o instalador CyberGov.',
+  network: 'Eventos de firewall, autenticação e rede enviados ao Wazuh por Syslog. Não instala agente no equipamento.'
 };
+
+let snmpAssets = [];
 
 async function loadAssets() {
   try {
     const response = await fetch('/api/assets', {cache: 'no-store'});
     const assets = await response.json();
+    snmpAssets = assets.filter(asset => asset.snmp_enabled);
+    const selectedSnmpAsset = $('snmp-asset').value;
+    $('snmp-asset').innerHTML = snmpAssets.map(asset => `<option value="${escapeHtml(asset.id)}">${escapeHtml(asset.name)}</option>`).join('');
+    if (snmpAssets.some(asset => asset.id === selectedSnmpAsset)) $('snmp-asset').value = selectedSnmpAsset;
     const selectedSecurityAsset = $('security-asset').value;
-    const protectedAssets = assets.filter(asset => asset.monitor_profile === 'agent');
+    const protectedAssets = assets.filter(asset => ['agent', 'syslog'].includes(asset.monitor_profile));
     $('security-asset').innerHTML = protectedAssets.map(asset => `<option value="${escapeHtml(asset.id)}">${escapeHtml(asset.name)}</option>`).join('');
     if (protectedAssets.some(asset => asset.id === selectedSecurityAsset)) $('security-asset').value = selectedSecurityAsset;
     $('asset-count').textContent = `${assets.length} ativo${assets.length === 1 ? '' : 's'}`;
     $('asset-list').innerHTML = assets.map(asset => `
       <div class="asset-item">
-        <div><strong>${escapeHtml(asset.name)}</strong><small>${escapeHtml(asset.target)}</small><small>Responsável: ${escapeHtml(asset.owner)}</small><div class="coverage"><span>${asset.monitor_profile === 'agent' ? 'Coleta interna CyberGov' : 'Verificação externa cadastrada'}</span>${asset.monitor_profile === 'agent' || asset.agent_state !== 'not_connected' ? `<span>${escapeHtml(stateLabel(asset))}</span>` : ''}<span>Segurança: ${asset.security_state === 'linked' ? 'vinculada' : 'não conectada'}</span></div></div>
-        <div class="asset-actions"><span class="profile-chip">${profileNames[asset.protection_profile] || asset.protection_profile}</span>${asset.monitor_profile === 'agent' ? `<button type="button" class="connect-agent" data-id="${asset.id}">Instalar proteção</button><button type="button" class="revoke-agent" data-id="${asset.id}">Revogar telemetria</button>` : ''}<button type="button" class="delete-asset" data-id="${asset.id}">Remover</button></div>
+        <div><strong>${escapeHtml(asset.name)}</strong><small>${escapeHtml(asset.target)}</small><small>Responsável: ${escapeHtml(asset.owner)}</small><div class="coverage"><span>${asset.monitor_profile === 'agent' ? 'Agentes CyberGov + Wazuh' : asset.monitor_profile === 'syslog' ? 'Eventos via Syslog / Wazuh' : 'Verificação externa cadastrada'}</span>${asset.monitor_profile === 'agent' ? `<span>${escapeHtml(stateLabel(asset))}</span>` : ''}${asset.snmp_enabled ? '<span>SNMP habilitado</span>' : ''}<span>Segurança: ${asset.security_state === 'linked' ? 'vinculada' : 'não conectada'}</span></div></div>
+        <div class="asset-actions"><span class="profile-chip">${profileNames[asset.protection_profile] || asset.protection_profile}</span>${['network','iot','server'].includes(asset.asset_type) ? `<button type="button" class="toggle-snmp" data-id="${asset.id}" data-enabled="${asset.snmp_enabled}">${asset.snmp_enabled ? 'Desativar SNMP' : 'Ativar SNMP'}</button>` : ''}${asset.monitor_profile === 'agent' ? `<button type="button" class="connect-agent" data-id="${asset.id}">Instalar proteção</button><button type="button" class="revoke-agent" data-id="${asset.id}">Revogar telemetria</button>` : ''}<button type="button" class="delete-asset" data-id="${asset.id}">Remover</button></div>
       </div>`).join('') || '<p class="empty">Nenhum ativo cadastrado.</p>';
-    $('external-count').textContent = assets.filter(asset => asset.monitor_profile !== 'agent').length;
-    $('agent-online-count').textContent = protectedAssets.filter(asset => asset.agent_state === 'online').length;
+    $('external-count').textContent = assets.filter(asset => ['http', 'tcp'].includes(asset.monitor_profile)).length;
+    $('agent-online-count').textContent = assets.filter(asset => asset.monitor_profile === 'agent' && asset.agent_state === 'online').length;
     $('protected-count').textContent = protectedAssets.filter(asset => asset.security_state === 'linked').length;
-    const onlineAgents = protectedAssets.filter(asset => asset.agent_state === 'online').length;
+    const serverAssets = assets.filter(asset => asset.monitor_profile === 'agent');
+    const onlineAgents = serverAssets.filter(asset => asset.agent_state === 'online').length;
     const linkedProtection = protectedAssets.filter(asset => asset.security_state === 'linked').length;
-    $('global-agents').textContent = `${onlineAgents}/${protectedAssets.length}`;
-    $('global-agents-detail').textContent = protectedAssets.length ? `${protectedAssets.length - onlineAgents} sem comunicação recente` : 'Nenhum servidor com agente';
-    commandTone('global-agents', protectedAssets.length === 0 ? 'warn-state' : onlineAgents === protectedAssets.length ? 'good-state' : 'warn-state');
+    $('global-agents').textContent = `${onlineAgents}/${serverAssets.length}`;
+    $('global-agents-detail').textContent = serverAssets.length ? `${serverAssets.length - onlineAgents} sem comunicação recente` : 'Nenhum servidor com agente';
+    commandTone('global-agents', serverAssets.length === 0 ? 'warn-state' : onlineAgents === serverAssets.length ? 'good-state' : 'warn-state');
     $('global-protection').textContent = `${linkedProtection}/${protectedAssets.length}`;
     $('global-protection-detail').textContent = protectedAssets.length ? `${protectedAssets.length - linkedProtection} aguardando vínculo` : 'Nenhum servidor cadastrado';
     commandTone('global-protection', protectedAssets.length === 0 ? 'warn-state' : linkedProtection === protectedAssets.length ? 'good-state' : 'warn-state');
@@ -170,6 +178,8 @@ async function loadAssets() {
     document.querySelectorAll('.delete-asset').forEach(button => button.addEventListener('click', () => removeAsset(button.dataset.id)));
     document.querySelectorAll('.connect-agent').forEach(button => button.addEventListener('click', () => connectAgent(button.dataset.id)));
     document.querySelectorAll('.revoke-agent').forEach(button => button.addEventListener('click', () => revokeAgent(button.dataset.id)));
+    document.querySelectorAll('.toggle-snmp').forEach(button => button.addEventListener('click', () => toggleSnmp(button.dataset.id, button.dataset.enabled !== 'true')));
+    if (snmpAssets.length) loadSnmpMetrics();
   } catch (_) {
     $('asset-list').innerHTML = '<p class="empty">Não foi possível carregar o inventário.</p>';
     $('server-status-list').innerHTML = '<p class="empty">Não foi possível consultar os agentes. Estado atual desconhecido.</p>';
@@ -180,6 +190,60 @@ async function loadAssets() {
     $('global-protection-detail').textContent = 'Inventário indisponível';
     commandTone('global-agents', 'bad-state');
     commandTone('global-protection', 'bad-state');
+  }
+}
+
+async function toggleSnmp(assetId, enabled) {
+  const token = adminToken();
+  if (!token) { $('asset-message').textContent = 'Informe o token administrativo.'; return; }
+  const response = await fetch(`/api/assets/${assetId}/snmp`, {method:'POST', headers:{'Content-Type':'application/json','X-Admin-Token':token}, body:JSON.stringify({enabled})});
+  const result = await response.json();
+  $('asset-message').textContent = result.message;
+  $('asset-message').className = `form-message ${response.ok ? 'good' : 'bad'}`;
+  if (response.ok) loadAssets();
+}
+
+function lineChart(series, label, color, formatter = formatRate) {
+  const points = Array.isArray(series) ? series : [];
+  if (!points.length) return `<div class="chart-empty">Sem amostras de ${escapeHtml(label)} no período.</div>`;
+  const values = points.map(point => Number(point[1])).filter(Number.isFinite);
+  const max = Math.max(...values, 1);
+  const width = 720, height = 190, pad = 14;
+  const path = points.map((point, index) => {
+    const x = pad + index * (width - pad * 2) / Math.max(points.length - 1, 1);
+    const y = height - pad - (Number(point[1]) / max) * (height - pad * 2);
+    return `${index ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(' ');
+  return `<div class="native-chart"><div><strong>${escapeHtml(label)}</strong><span>Pico ${escapeHtml(formatter(max))}</span></div><svg viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(label)}"><path class="chart-grid" d="M14 48H706M14 95H706M14 142H706"/><path class="chart-line" style="stroke:${color}" d="${path}"/></svg></div>`;
+}
+
+function formatRate(value) {
+  const number = Number(value) || 0;
+  if (number >= 1e9) return `${(number / 1e9).toFixed(1)} Gb/s`;
+  if (number >= 1e6) return `${(number / 1e6).toFixed(1)} Mb/s`;
+  if (number >= 1e3) return `${(number / 1e3).toFixed(1)} kb/s`;
+  return `${number.toFixed(1)} b/s`;
+}
+
+function formatUptime(seconds) {
+  if (seconds === null || seconds === undefined) return 'Sem dados';
+  const days = Math.floor(Number(seconds) / 86400);
+  const hours = Math.floor((Number(seconds) % 86400) / 3600);
+  return `${days}d ${hours}h`;
+}
+
+async function loadSnmpMetrics() {
+  const assetId = $('snmp-asset').value;
+  if (!assetId) { $('snmp-dashboard').innerHTML = '<p class="empty">Nenhum ativo com SNMP habilitado.</p>'; return; }
+  $('snmp-dashboard').innerHTML = '<p class="empty">Consultando telemetria SNMP...</p>';
+  try {
+    const response = await fetch(`/api/assets/${assetId}/snmp?period=${encodeURIComponent($('snmp-period').value)}`, {cache:'no-store'});
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.message || 'SNMP indisponível');
+    const state = data.available === null ? 'Desconhecido' : data.available ? 'Disponível' : 'Indisponível';
+    $('snmp-dashboard').innerHTML = `<div class="snmp-summary"><div><span>Estado</span><strong class="${data.available === true ? 'good' : data.available === false ? 'bad' : 'warn'}">${state}</strong></div><div><span>Uptime</span><strong>${formatUptime(data.uptime_seconds)}</strong></div><div><span>Interfaces ativas</span><strong>${data.interfaces_up ?? '—'}</strong></div><div><span>Interfaces inativas</span><strong>${data.interfaces_down ?? '—'}</strong></div></div><div class="chart-grid-native">${lineChart(data.series.in_bps, 'Tráfego recebido', '#54e6a5')}${lineChart(data.series.out_bps, 'Tráfego enviado', '#67a8ff')}${lineChart(data.series.errors_per_second, 'Erros por segundo', '#ff667d', value => `${Number(value).toFixed(2)} erro(s)/s`)}</div><p class="chart-source">Fonte: ${escapeHtml(data.source)} · última consulta ${new Date(data.collected_at * 1000).toLocaleString('pt-BR')}</p>`;
+  } catch (error) {
+    $('snmp-dashboard').innerHTML = `<p class="empty">${escapeHtml(error.message)} O estado permanece desconhecido.</p>`;
   }
 }
 
@@ -227,8 +291,18 @@ $('toggle-agent-token').addEventListener('click', () => { $('enrollment-token').
 $('agent-dialog').addEventListener('close', () => { $('enrollment-token').value = ''; });
 
 $('monitor-profile').addEventListener('change', event => {
-  $('asset-target').placeholder = event.target.value === 'agent' ? '192.168.1.50 ou servidor-academico' : event.target.value === 'tcp' ? '192.168.1.50:22' : 'https://servidor.exemplo/health';
+  $('asset-target').placeholder = event.target.value === 'agent' ? '192.168.1.50 ou servidor-academico' : event.target.value === 'syslog' ? '192.168.1.1 (IP do pfSense)' : event.target.value === 'tcp' ? '192.168.1.50:22' : 'https://servidor.exemplo/health';
+  updateSnmpOption();
 });
+
+function updateSnmpOption() {
+  const supported = ['agent', 'syslog'].includes($('monitor-profile').value);
+  $('snmp-option').hidden = !supported;
+  if (!supported) $('snmp-option').querySelector('input').checked = false;
+}
+$('snmp-refresh').addEventListener('click', loadSnmpMetrics);
+$('snmp-asset').addEventListener('change', loadSnmpMetrics);
+$('snmp-period').addEventListener('change', loadSnmpMetrics);
 
 $('protection-profile').addEventListener('change', event => {
   $('profile-description').textContent = profileDescriptions[event.target.value];
@@ -244,7 +318,7 @@ $('asset-form').addEventListener('submit', async event => {
   const result = await response.json();
   $('asset-message').textContent = result.message;
   $('asset-message').className = `form-message ${response.ok ? 'good' : 'bad'}`;
-  if (response.ok) { event.target.reset(); $('admin-token').value = token; loadAssets(); }
+  if (response.ok) { event.target.reset(); $('admin-token').value = token; updateSnmpOption(); loadAssets(); }
 });
 
 async function refresh() {
@@ -304,6 +378,19 @@ const securityReasonMessages = {
   service_starting_or_unavailable: 'A engine ainda está iniciando ou está temporariamente indisponível.',
   unexpected_http_status: 'A engine respondeu de forma inesperada à consulta.'
 };
+const eventCategoryNames = {
+  authentication_failure:'Falhas de login', authentication_success:'Logins aceitos',
+  firewall:'Eventos de firewall', intrusion:'Possíveis intrusões',
+  configuration:'Configuração e política', other:'Outros eventos'
+};
+function renderEventDashboard(item) {
+  const summary = item.event_summary || {categories:{}, top_sources:[], total:(item.alerts || []).length};
+  const cards = Object.entries(eventCategoryNames).map(([category, label]) =>
+    `<article class="event-metric event-${category}"><span>${escapeHtml(label)}</span><strong>${Number(summary.categories?.[category] || 0)}</strong><small>nas últimas 24 horas</small></article>`).join('');
+  const sources = (summary.top_sources || []).map(source => `<li><span>${escapeHtml(source.ip)}</span><strong>${Number(source.count)} evento(s)</strong></li>`).join('');
+  const alerts = (item.alerts || []).map(alert => `<article class="security-event event-${escapeHtml(alert.category || 'other')}"><div class="event-level">Nível ${escapeHtml(alert.level ?? '—')}</div><div><strong>${escapeHtml(alert.description)}</strong><small>${escapeHtml(eventCategoryNames[alert.category] || 'Outro evento')} · ${escapeHtml(alert.timestamp || 'Horário não informado')}</small><small>${alert.source_ip ? `Origem: ${escapeHtml(alert.source_ip)}` : 'Origem não decodificada'}${alert.user ? ` · Usuário: ${escapeHtml(alert.user)}` : ''}${alert.action ? ` · Ação: ${escapeHtml(alert.action)}` : ''}</small></div></article>`).join('');
+  return `<section class="event-dashboard"><div class="severity-dashboard-title"><div><span>ATIVIDADE DE SEGURANÇA</span><h3>Eventos e autenticação</h3></div><small>Últimas 24 horas · ${Number(item.events_total ?? summary.total ?? 0)} no índice</small></div><div class="event-overview">${cards}</div><div class="event-details"><div><h4>Origens mais frequentes</h4><ol class="event-sources">${sources || '<li><span>Nenhuma origem decodificada</span></li>'}</ol></div><div><h4>Eventos recentes</h4><div class="event-list">${alerts || '<p class="empty">Nenhum evento retornado. Confirme se a fonte está enviando dados antes de interpretar como ausência de atividade.</p>'}</div></div></div></section>`;
+}
 async function querySecurity() {
   $('security-results').innerHTML = '<p class="empty">Consultando a fonte de segurança...</p>';
   $('vulnerability-total').textContent = '—';
@@ -324,20 +411,28 @@ async function querySecurity() {
       const agentStatus = agentStatusNames[agent.status] || agent.status || 'desconhecido';
       const reasonMessage = item.reason ? securityReasonMessages[item.reason] || 'A fonte de segurança não concluiu a consulta.' : '';
       const detail = item.reason ? `${escapeHtml(reasonMessage)} Código técnico: ${escapeHtml(item.reason)}.` : '';
-      $('security-results').innerHTML = `<div class="asset-item"><div><strong>Agente oficial: ${escapeHtml(agentStatus)}</strong><small>ID: ${escapeHtml(agent.id || item.security_agent_id || 'não informado')} · último contato: ${escapeHtml(agent.last_keepalive ? new Date(agent.last_keepalive).toLocaleString('pt-BR') : 'ainda não recebido')}</small></div></div><p class="empty">Nenhum resultado disponível nesta consulta. ${detail}</p>`;
+      const sourceState = item.security_mode === 'syslog'
+        ? `<div class="asset-item"><div><strong>Fonte Syslog: ${escapeHtml(item.target)}</strong><small>O pfSense deve enviar logs remotos para o Wazuh Manager.</small></div></div>`
+        : `<div class="asset-item"><div><strong>Agente oficial: ${escapeHtml(agentStatus)}</strong><small>ID: ${escapeHtml(agent.id || item.security_agent_id || 'não informado')} · último contato: ${escapeHtml(agent.last_keepalive ? new Date(agent.last_keepalive).toLocaleString('pt-BR') : 'ainda não recebido')}</small></div></div>`;
+      $('security-results').innerHTML = `${sourceState}<p class="empty">Nenhum resultado disponível nesta consulta. ${detail}</p>`;
       return;
     }
-    $('vulnerability-total').textContent = Number(item.vulnerabilities_total);
-    const criticalTotal = item.severity_counts?.Critical ?? item.vulnerabilities.filter(finding => canonicalSeverity(finding.severity) === 'Critical').length;
-    $('critical-risks').textContent = Number(criticalTotal);
+    const hasVulnerabilities = item.vulnerability_coverage !== false;
+    $('vulnerability-total').textContent = hasVulnerabilities ? Number(item.vulnerabilities_total) : 'N/A';
+    const criticalTotal = hasVulnerabilities ? (item.severity_counts?.Critical ?? item.vulnerabilities.filter(finding => canonicalSeverity(finding.severity) === 'Critical').length) : 'N/A';
+    $('critical-risks').textContent = criticalTotal;
     $('last-security-query').textContent = new Date(item.queried_at * 1000).toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'});
     const agent = item.security_agent || {};
     const agentStatusNames = {active:'conectado', disconnected:'desconectado', pending:'aguardando conexão', never_connected:'nunca conectado'};
     const agentStatus = agentStatusNames[agent.status] || agent.status || 'desconhecido';
     const lastKeepalive = agent.last_keepalive ? new Date(agent.last_keepalive).toLocaleString('pt-BR') : 'ainda não recebido';
-    $('security-message').textContent = `${item.name} · agente Wazuh: ${agentStatus} · último contato: ${lastKeepalive} · consulta: ${new Date(item.queried_at * 1000).toLocaleString('pt-BR')} · ${item.notice}`;
-    const alerts = item.alerts.map(alert => `<div class="asset-item"><div><strong>${escapeHtml(alert.description)}</strong><small>Nível Wazuh: ${escapeHtml(alert.level)} · ${escapeHtml(alert.timestamp || 'Horário não informado')}</small></div></div>`).join('');
-    $('security-results').innerHTML = `<div class="asset-item"><div><strong>Agente oficial: ${escapeHtml(agentStatus)}</strong><small>ID: ${escapeHtml(agent.id || item.security_agent_id)} · versão: ${escapeHtml(agent.version || 'não informada')} · sistema: ${escapeHtml(agent.os || 'não informado')}</small><small>Último contato: ${escapeHtml(lastKeepalive)}</small></div></div><div class="findings-summary"><strong>${Number(item.vulnerabilities_total)} achados no índice</strong><span>${item.truncated ? 'Detalhes limitados aos 100 primeiros; os totais por categoria consideram o índice completo.' : 'Todos os achados estão incluídos na lista detalhada.'}</span></div>${renderSeverityDashboard(item)}<section class="security-events"><div class="severity-dashboard-title"><div><span>ATIVIDADE RECENTE</span><h3>Eventos do ativo</h3></div><small>Últimas 24 horas · até 20 eventos</small></div>${alerts || '<p class="empty">Nenhum evento retornado nesta consulta.</p>'}</section>`;
+    if (item.security_mode === 'syslog') {
+      $('security-message').textContent = `${item.name} · fonte Syslog ${item.target} · consulta: ${new Date(item.queried_at * 1000).toLocaleString('pt-BR')} · ${item.notice}`;
+      $('security-results').innerHTML = `<div class="asset-item"><div><strong>pfSense / equipamento de rede</strong><small>Origem correlacionada: ${escapeHtml(item.target)} · coleta sem agente</small></div><span class="state up">SYSLOG</span></div>${renderEventDashboard(item)}`;
+    } else {
+      $('security-message').textContent = `${item.name} · agente Wazuh: ${agentStatus} · último contato: ${lastKeepalive} · consulta: ${new Date(item.queried_at * 1000).toLocaleString('pt-BR')} · ${item.notice}`;
+      $('security-results').innerHTML = `<div class="asset-item"><div><strong>Agente oficial: ${escapeHtml(agentStatus)}</strong><small>ID: ${escapeHtml(agent.id || item.security_agent_id)} · versão: ${escapeHtml(agent.version || 'não informada')} · sistema: ${escapeHtml(agent.os || 'não informado')}</small><small>Último contato: ${escapeHtml(lastKeepalive)}</small></div></div><div class="findings-summary"><strong>${Number(item.vulnerabilities_total)} achados no índice</strong><span>${item.truncated ? 'Detalhes limitados aos 100 primeiros; os totais por categoria consideram o índice completo.' : 'Todos os achados estão incluídos na lista detalhada.'}</span></div>${renderSeverityDashboard(item)}${renderEventDashboard(item)}`;
+    }
     document.querySelectorAll('[data-severity-target]').forEach(button => button.addEventListener('click', () => {
       const group = document.getElementById(button.dataset.severityTarget);
       if (!group) return;

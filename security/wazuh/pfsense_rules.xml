@@ -1,0 +1,8 @@
+<!-- IDs 100000-120000 are reserved for local Wazuh rules. -->
+<group name="cybergov,pfsense,authentication,">
+  <rule id="100510" level="3">
+    <decoded_as>cybergov-pfsense-webgui-success</decoded_as>
+    <description>pfSense WebGUI: Successful login</description>
+    <group>authentication_success,</group>
+  </rule>
+</group>

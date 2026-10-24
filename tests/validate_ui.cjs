@@ -26,4 +26,15 @@ for (const dashboardElement of ['command-bar', 'global-services', 'global-agents
 for (const securityVisual of ['severity-dashboard', 'severity-overview', 'severity-group', 'finding-card']) {
   assert(js.includes(securityVisual), `Priorização visual de vulnerabilidades ausente: ${securityVisual}`);
 }
+for (const eventVisual of ['event-dashboard', 'event-overview', 'event-sources', 'security-event']) {
+  assert(js.includes(eventVisual), `Visualização de eventos de segurança ausente: ${eventVisual}`);
+}
+assert(html.includes('value="syslog"'), 'Cadastro de pfSense/Syslog ausente.');
+assert(html.includes('name="snmp_enabled"'), 'Ativação de SNMP ausente.');
+for (const snmpVisual of ['snmp-dashboard', 'snmp-asset', 'snmp-period']) {
+  assert(html.includes(snmpVisual), `Painel SNMP ausente: ${snmpVisual}`);
+}
+for (const chartPrimitive of ['native-chart', 'chart-line', 'loadSnmpMetrics']) {
+  assert(js.includes(chartPrimitive), `Gráfico SNMP nativo ausente: ${chartPrimitive}`);
+}
 console.log('Estrutura de seções e IDs da interface conferidos.');

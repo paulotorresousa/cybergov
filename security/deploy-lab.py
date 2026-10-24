@@ -352,11 +352,11 @@ def main():
     run(['docker', 'network', 'inspect', 'cybergov-wazuh_default'], quiet=True)
     run(cyber + ['config', '--quiet'], cwd=PROJECT)
     run(cyber + ['up', '-d', '--build', '--force-recreate',
-        'postgres', 'api', 'dashboard', 'portal', 'blackbox-exporter',
+        'postgres', 'api', 'dashboard', 'portal', 'blackbox-exporter', 'snmp-exporter',
         'node-exporter', 'postgres-exporter', 'prometheus', 'alertmanager'], cwd=PROJECT)
     # Estes componentes são úteis para diagnóstico avançado, mas duplicam a UI
     # ou adicionam armazenamento que não é necessário para validar esta sprint.
-    run(cyber + ['stop', 'grafana', 'loki', 'alloy', 'cadvisor'], cwd=PROJECT,
+    run(cyber + ['stop', 'loki', 'alloy', 'cadvisor'], cwd=PROJECT,
         quiet=True, check=False)
     check_cybergov(admin_token)
     print('Engine central e CyberGov conectados. O painel está pronto para matricular um servidor.')
