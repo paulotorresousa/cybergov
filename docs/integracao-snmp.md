@@ -20,7 +20,7 @@ O perfil inicial do coletor usa o módulo `if_mib`, disponível na configuraçã
 
 ## Cadastro
 
-No ativo de rede, mantenha **pfSense / firewall via Syslog** como modo de coleta e marque **Coletar métricas via SNMP**. Para um ativo já cadastrado, informe o token administrativo na aba Ativos e selecione **Ativar SNMP**.
+No ativo de rede, mantenha **pfSense / firewall via Syslog** como modo de coleta e marque **Coletar métricas via SNMP**. Para um ativo já cadastrado, entre com uma conta administrativa e selecione **Ativar SNMP**.
 
 O CyberGov gera a descoberta dinâmica `snmp.json`. Em até alguns ciclos de coleta, a aba Infraestrutura passa a apresentar disponibilidade, uptime, interfaces, tráfego e erros. Métricas não expostas pelo MIB do equipamento aparecem como sem dados, nunca como zero.
 

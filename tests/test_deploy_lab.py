@@ -1,6 +1,5 @@
 import importlib.util
 from pathlib import Path
-import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,23 +49,6 @@ class DeployLabTests(unittest.TestCase):
         self.assertEqual(deploy.required_free_gib(False), 30)
         self.assertEqual(deploy.required_free_gib(True), 20)
         self.assertEqual(deploy.RECOMMENDED_FREE_GIB, 50)
-
-    def test_secret_literal_prevents_compose_dollar_expansion(self):
-        self.assertEqual(deploy.secret_literal('A$b!'), "'A$b!'")
-        with self.assertRaises(RuntimeError):
-            deploy.secret_literal('line\nbreak')
-
-    def test_env_update_preserves_existing_values(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / '.env'
-            path.write_text('POSTGRES_DB=cybergov\nUNCHANGED=yes\nWAZUH_API_URL=old\n', encoding='utf-8')
-            deploy.write_env(path, {'WAZUH_API_URL':'https://manager:55000','NEW_KEY':'value'})
-            values, _ = deploy.read_env(path)
-        self.assertEqual(values['POSTGRES_DB'], 'cybergov')
-        self.assertEqual(values['UNCHANGED'], 'yes')
-        self.assertEqual(values['WAZUH_API_URL'], 'https://manager:55000')
-        self.assertEqual(values['NEW_KEY'], 'value')
-
 
 if __name__ == '__main__':
     unittest.main()

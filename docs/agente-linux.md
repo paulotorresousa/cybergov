@@ -27,6 +27,8 @@ O código temporário expira em 15 minutos e é invalidado após uso. O backend 
 
 - CyberGov: CPU, memória, disco raiz, sistema operacional, kernel, arquitetura e heartbeat.
 - Wazuh: inventário, pacotes, eventos, detecção de vulnerabilidades e demais capacidades habilitadas centralmente.
+- Integridade de arquivos: o instalador garante FIM em tempo real para `/etc`, `/usr/local/bin` e `/usr/local/sbin`, registrando caminho, tipo da alteração, metadados e hashes. O conteúdo alterado não é copiado pelo CyberGov.
+- Eventos do sistema: o instalador preserva a coleta Journald existente e a habilita quando ausente, permitindo que regras Wazuh identifiquem logins, sudo, serviços e outras ocorrências futuras.
 - Interface CyberGov: infraestrutura e consulta de CVEs/eventos associadas automaticamente ao mesmo ativo.
 
 Ausência de achados não significa ausência de vulnerabilidades. É necessário aguardar o primeiro inventário e confirmar suporte da distribuição. Kali rolling não deve ser usado como prova definitiva de cobertura de vulnerabilidades; para evidência acadêmica, usar também uma distribuição suportada.
@@ -49,6 +51,8 @@ sudo journalctl -u wazuh-agent -n 30 --no-pager
 ```
 
 Depois, confirmar no CyberGov: agente online, CPU/RAM/disco, segurança vinculada e consulta da engine. Fechar o terminal e reiniciar o servidor para comprovar persistência.
+
+Na aba **Eventos**, selecione o ativo e valide separadamente: uma tentativa de login inválida controlada, a criação/alteração de um arquivo de teste dentro de `/etc` e o reinício de um serviço autorizado. Nunca altere um arquivo crítico apenas para gerar evidência; use um arquivo de laboratório como `/etc/cybergov-fim-test` e remova-o depois do teste.
 
 Na aba Segurança, a consulta exibe separadamente o estado informado pelo Wazuh Manager (`conectado`, `desconectado`, `aguardando conexão` ou `nunca conectado`), o último contato do agente oficial e os achados obtidos do Indexer. Um vínculo salvo no banco não é apresentado como agente conectado.
 

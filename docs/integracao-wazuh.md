@@ -4,7 +4,7 @@
 
 Conector implementado, não implantado no Kali pelo desenvolvimento. Requer Wazuh Manager + Indexer operacionais e agente oficial no host monitorado. O agente Python CyberGov continua destinado a CPU/RAM/disco; não fornece inventário Wazuh ou detecção de CVEs.
 
-O conector lê `wazuh-states-vulnerabilities*` e `wazuh-alerts*` por `agent.id`. Cada vínculo UUID CyberGov → ID Wazuh é salvo no PostgreSQL, exclusivo por ativo. Identidade deve ser conferida pelo administrador; não inferir por IP DHCP. Credenciais ficam apenas no backend. Leituras exigem token administrativo neste MVP; não é autorização multiempresa pronta para produção.
+O conector lê `wazuh-states-vulnerabilities*` e `wazuh-alerts*` por `agent.id`. Cada vínculo UUID CyberGov → ID Wazuh é salvo no PostgreSQL, exclusivo por ativo. Identidade deve ser conferida pelo administrador; não inferir por IP DHCP. Credenciais ficam apenas no backend. Leituras exigem uma sessão administrativa autenticada; RBAC ainda não está implementado.
 
 ## 1. Pré-verificação na VM
 
@@ -70,9 +70,9 @@ Depois que as imagens e volumes já existem, reexecuções exigem 20 GiB livres.
 
 As credenciais técnicas não precisam ser digitadas. O preparador, executado como
 root, lê `INDEXER_USERNAME`, `INDEXER_PASSWORD`, `API_USERNAME` e `API_PASSWORD`
-da configuração interna do contêiner Wazuh Manager, sem imprimi-las, e grava o
-`.env` do CyberGov com permissão 600. Isso evita divergência entre as credenciais
-efetivas da central e as informadas manualmente.
+da configuração interna do contêiner Wazuh Manager, sem imprimi-las. Usuários e
+endereços não secretos permanecem no `.env`; as senhas são gravadas fora do
+projeto em `/var/lib/cybergov/secrets` e montadas somente nos serviços autorizados.
 
 Se uma senha tiver sido removida do Compose depois da troca das credenciais
 padrão, ela não pode ser recuperada do hash do Indexer. Nesse caso, o preparador
@@ -83,19 +83,19 @@ O preparador verifica CPU/RAM/disco, solicita as credenciais sem exibi-las, inic
 
 Criar conta técnica com acesso somente leitura aos dois padrões de índices (permissões de pesquisa/leitura, sem exclusão ou administração). Não usar a conta admin permanente. Copiar somente a CA pública para `security/certs/root-ca.pem`; não copiar chaves privadas. Essa pasta é montada somente leitura no container API. Não versionar certificados privados nem credenciais.
 
-Adicionar ao `.env` existente, sem alterar POSTGRES_PASSWORD ou CYBERGOV_ADMIN_TOKEN:
+Manter no `.env` somente os campos não secretos:
 
 ```text
 WAZUH_INDEXER_URL=https://NOME_PRESENTE_NO_CERTIFICADO:9200
 WAZUH_INDEXER_USER=CONTA_DE_LEITURA
-WAZUH_INDEXER_PASSWORD=SENHA_DA_CONTA
 WAZUH_CA_FILE=/app/security-certs/root-ca.pem
 WAZUH_API_URL=https://wazuh.manager:55000
 WAZUH_API_USER=CONTA_TECNICA_DE_MATRICULA
-WAZUH_API_PASSWORD=SENHA_DA_CONTA_TECNICA
 WAZUH_API_CA_FILE=/app/security-certs/wazuh-api-ca.pem
 WAZUH_MANAGER_ADDRESS=IP_OU_DNS_ACESSIVEL_PELOS_SERVIDORES
 ```
+
+`security/deploy-lab.py` sincroniza as duas senhas com os arquivos protegidos. Não copie os valores manualmente para o `.env`.
 
 `WAZUH_API_USER` precisa somente das permissões necessárias para criar agentes e recuperar a chave de um agente já vinculado. Não reutilizar usuário humano ou senha padrão. `WAZUH_MANAGER_ADDRESS` é o endereço alcançável pelos endpoints na porta de comunicação do agente; não pode ser `wazuh.manager` quando os servidores estão fora da rede Docker. Copiar para `wazuh-api-ca.pem` apenas a CA/certificado público que valida a API do Manager; nunca copiar a chave privada. O certificado deve corresponder ao hostname de `WAZUH_API_URL`.
 
@@ -106,7 +106,7 @@ cd /mnt/hgfs/cyber
 sudo docker compose -p cybergov up -d --build --force-recreate api dashboard
 ```
 
-No painel: informar token administrativo em Ativos; cadastrar um servidor com modo de coleta por agente; selecionar **Instalar proteção**; executar o instalador único e colar o código temporário quando solicitado. O backend cria/recupera o agente pela API do Manager, associa o ID automaticamente e emite a credencial de telemetria. Depois, Infraestrutura e Segurança usam o mesmo ativo. Remover o ativo CyberGov ainda não desinstala serviços nem remove a identidade Wazuh do Manager.
+No painel: entrar com uma conta administrativa; cadastrar um servidor com modo de coleta por agente; selecionar **Instalar proteção**; executar o instalador único e colar o código temporário quando solicitado. O backend cria/recupera o agente pela API do Manager, associa o ID automaticamente e emite a credencial de telemetria. Depois, Infraestrutura e Segurança usam o mesmo ativo. Remover o ativo CyberGov ainda não desinstala serviços nem remove a identidade Wazuh do Manager.
 
 Se a pilha oficial estiver no mesmo Docker, existe um override opcional para unir a API à rede privada da engine. Confirmar o nome real da rede (default do projeto cybergov-wazuh) e o SAN do certificado. Se o certificado incluir `wazuh.indexer`, usar `WAZUH_INDEXER_URL=https://wazuh.indexer:9200` e:
 

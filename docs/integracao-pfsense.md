@@ -51,7 +51,8 @@ prova ausência de eventos: valide primeiro o recebimento no índice `wazuh-aler
 
 ## Limites atuais
 
-- A integração é somente leitura e não altera regras do pfSense.
+- O fluxo de eventos desta página é somente leitura. A contenção por alias é um
+  conector separado, autenticado e auditado; consulte `automacao-firewall.md`.
 - O CyberGov exibe até 100 eventos recentes das últimas 24 horas; o total vem do índice.
 - A precisão das categorias depende dos decoders/regras Wazuh que processarem o log.
 - Métricas de interface, estado de gateway e tráfego por enlace exigem SNMP/Telegraf,

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Entrar | CyberGov</title>
+  <link rel="stylesheet" href="/login.css">
+</head>
+<body>
+  <main class="auth-shell">
+    <section class="auth-context" aria-labelledby="auth-product-title">
+      <div class="product-brand"><span class="brand-mark" aria-hidden="true">C</span><div><strong>CyberGov</strong><small>Security Operations</small></div></div>
+      <div class="context-copy">
+        <p class="eyebrow">CENTRO DE OPERAÇÕES</p>
+        <h1 id="auth-product-title">Segurança e monitoramento em uma única operação.</h1>
+        <p>Acesse ativos, vulnerabilidades, incidentes e respostas automatizadas com uma sessão individual e auditável.</p>
+      </div>
+      <ul class="security-points" aria-label="Proteções do acesso">
+        <li><span aria-hidden="true">✓</span><div><strong>Sessão protegida</strong><small>Cookie inacessível ao JavaScript e revogação no servidor.</small></div></li>
+        <li><span aria-hidden="true">✓</span><div><strong>Senha não recuperável</strong><small>Somente hash forte com salt é armazenado.</small></div></li>
+        <li><span aria-hidden="true">✓</span><div><strong>Ações rastreáveis</strong><small>Operações sensíveis ficam associadas ao usuário autenticado.</small></div></li>
+      </ul>
+      <small class="environment-label">CyberGov · acesso restrito a usuários autorizados</small>
+    </section>
+
+    <section class="auth-panel" aria-live="polite">
+      <div id="auth-loading" class="auth-loading">
+        <span class="loading-mark" aria-hidden="true"></span>
+        <strong>Verificando a sessão...</strong>
+        <small>Aguarde um instante.</small>
+      </div>
+
+      <form id="login-form" class="auth-form" hidden>
+        <header><p class="eyebrow">AUTENTICAÇÃO</p><h2>Entre na sua conta</h2><p>Use as credenciais administrativas cadastradas no CyberGov.</p></header>
+        <label for="login-username">Usuário</label>
+        <input id="login-username" name="username" required maxlength="80" autocomplete="username" placeholder="seu.usuario">
+        <label for="login-password">Senha</label>
+        <input id="login-password" name="password" type="password" required maxlength="512" autocomplete="current-password" placeholder="Digite sua senha">
+        <p id="login-transport-warning" class="notice warning" hidden>Esta conexão utiliza HTTP. Não informe credenciais fora de uma rede temporária isolada.</p>
+        <p id="login-message" class="form-message" role="alert"></p>
+        <button id="login-submit" type="submit">Entrar no CyberGov</button>
+      </form>
+
+      <form id="setup-form" class="auth-form" hidden>
+        <header><p class="eyebrow">ATIVAÇÃO INICIAL</p><h2>Crie a conta responsável</h2><p>Esta etapa aparece somente antes do primeiro administrador ser cadastrado.</p></header>
+        <label for="setup-activation-code">Código de ativação</label>
+        <input id="setup-activation-code" name="activation_code" type="password" required minlength="20" maxlength="128" autocomplete="one-time-code" placeholder="Código exibido pelo instalador">
+        <label for="setup-username">Usuário administrativo</label>
+        <input id="setup-username" name="username" required minlength="3" maxlength="80" autocomplete="username" placeholder="seu.usuario">
+        <div class="password-grid">
+          <div><label for="setup-password">Senha</label><input id="setup-password" name="password" type="password" required minlength="14" maxlength="128" autocomplete="new-password" placeholder="Mínimo de 14 caracteres"></div>
+          <div><label for="setup-password-confirmation">Confirmar senha</label><input id="setup-password-confirmation" name="password_confirmation" type="password" required minlength="14" maxlength="128" autocomplete="new-password" placeholder="Repita a senha"></div>
+        </div>
+        <p class="storage-note">A senha será transformada em hash <code>scrypt</code>. O valor original não poderá ser recuperado.</p>
+        <p id="setup-transport-warning" class="notice warning" hidden>A ativação inicial exige HTTPS. A exceção HTTP deve ser habilitada apenas em ambiente temporário isolado.</p>
+        <p id="setup-message" class="form-message" role="alert"></p>
+        <button id="setup-submit" type="submit">Criar conta e acessar</button>
+      </form>
+    </section>
+  </main>
+  <script src="/login.js"></script>
+</body>
+</html>

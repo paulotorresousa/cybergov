@@ -18,3 +18,30 @@ groups:
         annotations:
           summary: "Uso elevado de CPU em {{ $labels.instance }}"
           description: "O uso medio de CPU permaneceu acima de 80% por tres minutos."
+
+      - alert: APIErrosElevados
+        expr: 100 * sum(rate(cybergov_http_requests_total{endpoint!~"/metrics|/health|/dashboard/summary|/assets/.*/service-observability",status=~"5.."}[5m])) / clamp_min(sum(rate(cybergov_http_requests_total{endpoint!~"/metrics|/health|/dashboard/summary|/assets/.*/service-observability"}[5m])), 0.000001) > 2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Taxa elevada de erros internos na API"
+          description: "Mais de 2% das requisicoes instrumentadas retornaram erro 5xx por cinco minutos."
+
+      - alert: APILatenciaElevada
+        expr: histogram_quantile(0.95, sum by (le) (rate(cybergov_http_request_duration_seconds_bucket{endpoint!~"/metrics|/health|/dashboard/summary|/assets/.*/service-observability"}[5m]))) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Latencia p95 elevada na API"
+          description: "A latencia p95 das rotas instrumentadas permaneceu acima de 500 ms por cinco minutos."
+
+      - alert: CertificadoTLSExpirando
+        expr: probe_ssl_earliest_cert_expiry - time() < 30 * 24 * 60 * 60
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Certificado TLS proximo do vencimento: {{ $labels.instance }}"
+          description: "O certificado observado pelo Blackbox vence em menos de 30 dias."

@@ -16,7 +16,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
-VERSION = '0.2.0'
+VERSION = '0.3.0'
 WAZUH_PACKAGE_VERSION = '4.14.7-1'
 
 SERVICE_UNIT = '''[Unit]
@@ -210,6 +210,28 @@ def update_wazuh_config_text(content, manager):
                     f'      <address>{manager}</address>\n'
                     '    </server>\n  </client>\n')
         updated = content[:closing.start()] + fragment + content[closing.start():]
+    marker = 'cybergov-security-monitoring-v1'
+    if marker not in updated:
+        journald = ''
+        if not re.search(r'<location\s*>\s*journald\s*</location\s*>', updated,
+                         flags=re.IGNORECASE):
+            journald = ('  <localfile>\n'
+                        '    <location>journald</location>\n'
+                        '    <log_format>journald</log_format>\n'
+                        '  </localfile>\n')
+        # report_changes is intentionally omitted: record metadata and hashes,
+        # but do not copy the contents of sensitive configuration files.
+        monitoring = (f'\n<!-- {marker} -->\n<ossec_config>\n'
+                      '  <syscheck>\n'
+                      '    <disabled>no</disabled>\n'
+                      '    <frequency>43200</frequency>\n'
+                      '    <scan_on_start>yes</scan_on_start>\n'
+                      '    <directories check_all="yes" realtime="yes">/etc</directories>\n'
+                      '    <directories check_all="yes" realtime="yes">/usr/local/bin,/usr/local/sbin</directories>\n'
+                      '  </syscheck>\n'
+                      f'{journald}'
+                      '</ossec_config>\n')
+        updated = updated.rstrip() + monitoring
     try:
         ET.fromstring('<cybergov_root>' + updated + '</cybergov_root>')
     except ET.ParseError:
@@ -279,7 +301,84 @@ def cpu_ticks():
     return sum(values), values[3] + values[4]
 
 
-def collect():
+SAFE_NAME = re.compile(r'^[A-Za-z0-9_.@-]{1,120}$')
+
+
+def collect_network_totals():
+    received = sent = 0
+    with open('/proc/net/dev', encoding='utf-8') as stream:
+        for line in stream:
+            if ':' not in line:
+                continue
+            interface, values = line.split(':', 1)
+            if interface.strip() == 'lo':
+                continue
+            fields = values.split()
+            if len(fields) >= 9:
+                received += int(fields[0])
+                sent += int(fields[8])
+    return received, sent
+
+
+def collect_partitions():
+    result, seen = [], set()
+    with open('/proc/mounts', encoding='utf-8') as stream:
+        for line in stream:
+            fields = line.split()
+            if len(fields) < 3 or not fields[0].startswith('/dev/'):
+                continue
+            device, mount = fields[0], fields[1].replace('\\040', ' ')
+            if mount in seen:
+                continue
+            seen.add(mount)
+            try:
+                usage = shutil.disk_usage(mount)
+            except OSError:
+                continue
+            result.append({'mount': mount, 'filesystem': device,
+                           'percent': 100 * usage.used / max(1, usage.total)})
+            if len(result) >= 32:
+                break
+    return result
+
+
+def collect_process_states(names):
+    requested = {name for name in names if SAFE_NAME.fullmatch(str(name))}
+    running = set()
+    if requested:
+        for entry in os.listdir('/proc'):
+            if not entry.isdigit():
+                continue
+            try:
+                with open(f'/proc/{entry}/comm', encoding='utf-8') as stream:
+                    running.add(stream.read(121).strip())
+            except (OSError, UnicodeError):
+                continue
+    return [{'name': name, 'state': 'running' if name in running else 'not_running'}
+            for name in sorted(requested)]
+
+
+def collect_service_states(names):
+    result = []
+    for name in names:
+        name = str(name)
+        if not SAFE_NAME.fullmatch(name):
+            continue
+        try:
+            completed = subprocess.run(
+                ['systemctl', 'is-active', name], check=False, text=True,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3,
+            )
+            state = completed.stdout.strip()[:30] or 'unknown'
+        except (OSError, subprocess.TimeoutExpired):
+            state = 'unknown'
+        result.append({'name': name, 'state': state})
+    return result
+
+
+def collect(policy=None):
+    policy = policy or {'collect_network': True, 'collect_partitions': True,
+                        'services': [], 'processes': []}
     total_before, idle_before = cpu_ticks()
     time.sleep(1)
     total_after, idle_after = cpu_ticks()
@@ -294,10 +393,21 @@ def collect():
             for line in stream:
                 if line.startswith('PRETTY_NAME='):
                     os_name = line.partition('=')[2].strip().strip('"')
+    metrics = {'cpu_percent': cpu, 'memory_percent': memory_used,
+               'disk_percent': 100 * disk.used / disk.total}
+    with open('/proc/uptime', encoding='utf-8') as stream:
+        metrics['uptime_seconds'] = float(stream.read().split()[0])
+    load_1m, load_5m, load_15m = os.getloadavg()
+    metrics.update(load_1m=load_1m, load_5m=load_5m, load_15m=load_15m)
+    if policy.get('collect_network', True):
+        metrics['network_rx_bytes'], metrics['network_tx_bytes'] = collect_network_totals()
     return {
         'agent_version': VERSION,
-        'metrics': {'cpu_percent': cpu, 'memory_percent': memory_used, 'disk_percent': 100 * disk.used / disk.total},
+        'metrics': metrics,
         'inventory': {'hostname': platform.node(), 'kernel': platform.release(), 'os': os_name, 'architecture': platform.machine()},
+        'partitions': collect_partitions() if policy.get('collect_partitions', True) else [],
+        'services': collect_service_states(policy.get('services', [])),
+        'processes': collect_process_states(policy.get('processes', [])),
     }
 
 
@@ -332,9 +442,11 @@ def run(args):
     if os.stat(args.config).st_mode & 0o077:
         raise ValueError('Configuração exposta. Execute chmod 600 no arquivo.')
     server = validate_server(config['server'], config.get('allow_insecure_http', False))
+    policy = {'collect_network': True, 'collect_partitions': True, 'services': [], 'processes': []}
+    interval = 15
     while True:
         try:
-            payload = collect()
+            payload = collect(policy)
             payload['asset_id'] = config['asset_id']
             request = urllib.request.Request(server + '/api/agent/heartbeat', data=json.dumps(payload).encode(), headers={'Content-Type':'application/json','Authorization':'Bearer ' + config['token']}, method='POST')
             # Não seguir redirects: evita enviar a credencial a outro destino.
@@ -342,6 +454,11 @@ def run(args):
                 def redirect_request(self, *unused):
                     return None
             with urllib.request.build_opener(NoRedirect()).open(request, timeout=10) as response:
+                result = json.loads(response.read(65536))
+                next_policy = result.get('collection_policy')
+                if isinstance(next_policy, dict):
+                    policy = next_policy
+                interval = max(15, min(300, int(result.get('interval_seconds', 15))))
                 print(f'Heartbeat enviado: HTTP {response.status}', flush=True)
         except urllib.error.HTTPError as error:
             print(f'Envio recusado: HTTP {error.code}. Confira credencial e ativo.', flush=True)
@@ -353,7 +470,7 @@ def run(args):
                 raise SystemExit(1)
         if args.once:
             return
-        time.sleep(14)
+        time.sleep(max(1, interval - 1))
 
 
 def main():
