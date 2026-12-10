@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Prepare the existing Wazuh 4.14.7 lab and connect it to CyberGov without printing secrets."""
+"""Prepare Wazuh and CyberGov without printing persistent technical credentials.
+
+On an unconfigured installation, the script displays one short-lived activation code
+whose digest, rather than the code itself, is stored by the API.
+"""
 import getpass
 import json
 import os
@@ -12,6 +16,10 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from migrate_secrets import (DEFAULT_SECRET_DIRECTORY, migrate as migrate_secrets,
+                             read_env as read_migration_env, sanitize_env, write_secret)
 
 PROJECT = Path(__file__).resolve().parents[1]
 CENTRAL = Path(os.environ.get('CYBERGOV_WAZUH_DIR', '/opt/cybergov-wazuh/single-node'))
@@ -136,56 +144,6 @@ def require_environment():
         )
 
 
-def read_env(path):
-    values, lines = {}, []
-    for line in path.read_text(encoding='utf-8').splitlines() if path.exists() else []:
-        lines.append(line)
-        if line and not line.lstrip().startswith('#') and '=' in line:
-            key, value = line.split('=', 1)
-            values[key] = value
-    return values, lines
-
-
-def write_env(path, updates):
-    _, lines = read_env(path)
-    remaining = dict(updates)
-    output = []
-    for line in lines:
-        if line and not line.lstrip().startswith('#') and '=' in line:
-            key = line.split('=', 1)[0]
-            if key in remaining:
-                output.append(f'{key}={remaining.pop(key)}')
-                continue
-        output.append(line)
-    if output and output[-1] != '':
-        output.append('')
-    output.extend(f'{key}={value}' for key, value in remaining.items())
-    temporary = path.with_name('.env.cybergov.tmp')
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_NOFOLLOW', 0), 0o600)
-    with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
-        stream.write('\n'.join(output) + '\n')
-    os.replace(temporary, path)
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
-
-
-def secret_literal(value):
-    if any(character in value for character in ('\n', '\r', '\0')):
-        raise RuntimeError('Credencial contém caractere não permitido em arquivo de ambiente.')
-    if "'" in value:
-        raise RuntimeError("Para esta validação, escolha uma credencial sem aspas simples (').")
-    return "'" + value + "'"
-
-
-def dotenv_value(value):
-    value = value.strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-        return value[1:-1]
-    return value
-
-
 def wait_services(compose, services, timeout=240):
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -249,44 +207,31 @@ def install_api_certificate(compose):
     wait_services(compose, ['wazuh.manager'])
 
 
-def check_cybergov(admin_token, timeout=150):
+def check_cybergov(compose, timeout=150):
     deadline = time.time() + timeout
-    last_result = {}
-    terminal_reasons = {
-        'authentication_failed', 'tls_verification_failed', 'tls_failed',
-        'dns_failed', 'configure_https', 'configure_ca', 'configure_manager',
-        'configure_credentials', 'unexpected_http_status',
-    }
+    api_available = False
+    engine_available = False
+    probe = (
+        'from wazuh_connector import manager_status,indexer_status; '
+        'manager_status(); indexer_status()'
+    )
     while time.time() < deadline:
-        request = urllib.request.Request('http://127.0.0.1:8080/api/security/readiness',
-                                         headers={'X-Admin-Token': admin_token})
         try:
-            with urllib.request.urlopen(request, timeout=15) as response:
-                result = json.load(response)
-            last_result = result
-            if result.get('ready'):
-                return
-        except urllib.error.HTTPError as error:
-            try:
-                last_result = json.loads(error.read(65537))
-            except (ValueError, OSError):
-                last_result = {'http_status': error.code}
+            with urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=10) as response:
+                api_available = response.status == 200
         except (OSError, ValueError):
-            pass
-        reasons = {
-            component.get('reason')
-            for component in last_result.values()
-            if isinstance(component, dict) and component.get('reason')
-        } if isinstance(last_result, dict) else set()
-        if reasons & terminal_reasons:
-            break
+            api_available = False
+        if api_available:
+            result = subprocess.run(
+                compose + ['exec', '-T', 'api', 'python', '-c', probe],
+                cwd=PROJECT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            engine_available = result.returncode == 0
+            if engine_available:
+                return
         time.sleep(5)
-    details = []
-    for name in ('manager', 'indexer'):
-        component = last_result.get(name, {}) if isinstance(last_result, dict) else {}
-        if not component.get('available'):
-            details.append(f'{name}={component.get("reason", "sem resposta")}')
-    suffix = '; '.join(details) or 'API de prontidão sem resposta'
+    suffix = ('API indisponível' if not api_available
+              else 'Manager ou Indexer indisponível para a API')
     raise RuntimeError(
         'CyberGov iniciou, mas a validação de segurança falhou: ' + suffix +
         '. Nenhuma credencial foi exibida.'
@@ -296,10 +241,9 @@ def check_cybergov(admin_token, timeout=150):
 def main():
     require_environment()
     env_path = PROJECT / '.env'
-    existing, _ = read_env(env_path)
-    admin_token = dotenv_value(existing.get('CYBERGOV_ADMIN_TOKEN', ''))
-    if len(admin_token) < 20:
-        raise RuntimeError('CYBERGOV_ADMIN_TOKEN existente está ausente ou muito curto.')
+    existing, _ = read_migration_env(env_path)
+    secret_directory = Path(existing.get('CYBERGOV_SECRETS_DIR') or DEFAULT_SECRET_DIRECTORY)
+    migrate_secrets(PROJECT, secret_directory)
     print('As credenciais serão obtidas da configuração interna do Wazuh, sem exibição nos logs.')
     default_address = detect_lan_ip()
     manager_address = input(f'IP/DNS do Manager acessível pelos servidores [{default_address}]: ').strip() or default_address
@@ -334,14 +278,14 @@ def main():
     api_password = credentials['API_PASSWORD']
     install_api_certificate(compose)
 
-    write_env(env_path, {
+    write_secret(secret_directory, 'wazuh_indexer_password', indexer_password, replace=True)
+    write_secret(secret_directory, 'wazuh_api_password', api_password, replace=True)
+    sanitize_env(env_path, secret_directory, {
         'WAZUH_INDEXER_URL':'https://wazuh.indexer:9200',
         'WAZUH_INDEXER_USER':indexer_user,
-        'WAZUH_INDEXER_PASSWORD':secret_literal(indexer_password),
         'WAZUH_CA_FILE':'/app/security-certs/root-ca.pem',
         'WAZUH_API_URL':'https://wazuh.manager:55000',
         'WAZUH_API_USER':api_user,
-        'WAZUH_API_PASSWORD':secret_literal(api_password),
         'WAZUH_API_CA_FILE':'/app/security-certs/wazuh-api-ca.pem',
         'WAZUH_MANAGER_ADDRESS':manager_address,
         'WAZUH_DOCKER_NETWORK':'cybergov-wazuh_default',
@@ -352,14 +296,22 @@ def main():
     run(['docker', 'network', 'inspect', 'cybergov-wazuh_default'], quiet=True)
     run(cyber + ['config', '--quiet'], cwd=PROJECT)
     run(cyber + ['up', '-d', '--build', '--force-recreate',
-        'postgres', 'api', 'dashboard', 'portal', 'blackbox-exporter', 'snmp-exporter',
+        'postgres', 'api', 'identity-worker', 'trigger-worker', 'dashboard', 'portal', 'blackbox-exporter', 'snmp-exporter',
         'node-exporter', 'postgres-exporter', 'prometheus', 'alertmanager'], cwd=PROJECT)
     # Estes componentes são úteis para diagnóstico avançado, mas duplicam a UI
     # ou adicionam armazenamento que não é necessário para validar esta sprint.
     run(cyber + ['stop', 'loki', 'alloy', 'cadvisor'], cwd=PROJECT,
         quiet=True, check=False)
-    check_cybergov(admin_token)
+    check_cybergov(cyber)
+    activation = subprocess.run(
+        cyber + ['exec', '-T', 'api', 'python', 'manage_admin.py', 'issue-setup-code'],
+        cwd=PROJECT, text=True, capture_output=True, check=True,
+    ).stdout.strip()
     print('Engine central e CyberGov conectados. O painel está pronto para matricular um servidor.')
+    if activation and activation != 'CONFIGURED':
+        print('Código de ativação inicial do painel (uso único, válido por 30 minutos):')
+        print(activation)
+        print('Abra o CyberGov e defina o usuário e a senha na tela de primeiro acesso.')
 
 
 if __name__ == '__main__':

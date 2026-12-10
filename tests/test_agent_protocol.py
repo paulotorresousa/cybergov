@@ -54,16 +54,27 @@ class ProtocolTests(unittest.TestCase):
   <localfile><location>/var/log/syslog</location></localfile>
 </ossec_config>
 '''
-        updated = agent.update_wazuh_config_text(source, '172.16.41.80')
-        self.assertIn('<address>172.16.41.80</address>', updated)
+        updated = agent.update_wazuh_config_text(source, '192.0.2.80')
+        self.assertIn('<address>192.0.2.80</address>', updated)
         self.assertNotIn('old-manager', updated)
         self.assertIn('<location>/var/log/syslog</location>', updated)
+        self.assertIn('cybergov-security-monitoring-v1', updated)
+        self.assertIn('realtime="yes">/etc</directories>', updated)
+        self.assertNotIn('report_changes', updated)
 
     def test_adds_client_to_fragmented_wazuh_configuration(self):
         source = '<ossec_config><global><jsonout_output>yes</jsonout_output></global></ossec_config>\n<ossec_config><rootcheck /></ossec_config>\n'
         updated = agent.update_wazuh_config_text(source, 'manager.example')
         self.assertIn('<address>manager.example</address>', updated)
-        self.assertEqual(updated.count('<ossec_config>'), 2)
+        self.assertEqual(updated.count('<ossec_config>'), 3)
+
+    def test_security_monitoring_fragment_is_idempotent_and_collects_journald(self):
+        source = '<ossec_config><client><server><address>old</address></server></client></ossec_config>'
+        first = agent.update_wazuh_config_text(source, 'manager.example')
+        second = agent.update_wazuh_config_text(first, 'manager.example')
+        self.assertEqual(second.count('cybergov-security-monitoring-v1'), 1)
+        self.assertEqual(second.count('<location>journald</location>'), 1)
+        self.assertIn('<scan_on_start>yes</scan_on_start>', second)
 
     def test_unified_installer_links_security_and_telemetry(self):
         args = argparse.Namespace(server='https://cybergov.test', asset_id='asset-id', allow_insecure_http=False)

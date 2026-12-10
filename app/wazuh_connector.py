@@ -2,15 +2,24 @@
 import base64
 import json
 import os
+import re
 import ssl
 import socket
 import urllib.parse
 import urllib.error
 import urllib.request
+from secret_store import read_secret, SecretError
 
 
 class WazuhError(Exception):
     pass
+
+
+def _credential(name):
+    try:
+        return read_secret(name, required=False)
+    except SecretError:
+        raise WazuhError('configure_credentials') from None
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -85,7 +94,7 @@ def manager_create_agent(name):
         raise WazuhError('invalid_agent_name')
     base = _https_endpoint('WAZUH_API_URL')
     user = os.environ.get('WAZUH_API_USER', '')
-    password = os.environ.get('WAZUH_API_PASSWORD', '')
+    password = _credential('wazuh_api_password')
     manager = os.environ.get('WAZUH_MANAGER_ADDRESS', '').strip()
     if not user or not password or not manager or len(manager) > 253:
         raise WazuhError('configure_manager')
@@ -120,7 +129,7 @@ def manager_agent_key(agent_id, expected_name):
         raise WazuhError('invalid_agent_id')
     base = _https_endpoint('WAZUH_API_URL')
     user = os.environ.get('WAZUH_API_USER', '')
-    password = os.environ.get('WAZUH_API_PASSWORD', '')
+    password = _credential('wazuh_api_password')
     manager = os.environ.get('WAZUH_MANAGER_ADDRESS', '').strip()
     if not user or not password or not manager:
         raise WazuhError('configure_manager')
@@ -159,7 +168,7 @@ def manager_agent_status(agent_id):
         raise WazuhError('invalid_agent_id')
     base = _https_endpoint('WAZUH_API_URL')
     user = os.environ.get('WAZUH_API_USER', '')
-    password = os.environ.get('WAZUH_API_PASSWORD', '')
+    password = _credential('wazuh_api_password')
     if not user or not password:
         raise WazuhError('configure_manager')
     context = _ssl_context('WAZUH_API_CA_FILE')
@@ -200,7 +209,7 @@ def manager_agent_status(agent_id):
 def manager_status():
     base = _https_endpoint('WAZUH_API_URL')
     user = os.environ.get('WAZUH_API_USER', '')
-    password = os.environ.get('WAZUH_API_PASSWORD', '')
+    password = _credential('wazuh_api_password')
     if not user or not password:
         raise WazuhError('configure_manager')
     context = _ssl_context('WAZUH_API_CA_FILE')
@@ -227,7 +236,7 @@ def manager_status():
 def indexer_status():
     base = _https_endpoint('WAZUH_INDEXER_URL')
     user = os.environ.get('WAZUH_INDEXER_USER', '')
-    password = os.environ.get('WAZUH_INDEXER_PASSWORD', '')
+    password = _credential('wazuh_indexer_password')
     if not user or not password:
         raise WazuhError('configure_credentials')
     context = _ssl_context()
@@ -251,7 +260,7 @@ def indexer_status():
 def indexer_query(index, body):
     base = _https_endpoint('WAZUH_INDEXER_URL')
     user = os.environ.get('WAZUH_INDEXER_USER', '')
-    password = os.environ.get('WAZUH_INDEXER_PASSWORD', '')
+    password = _credential('wazuh_indexer_password')
     if not user or not password:
         raise WazuhError('configure_credentials')
     context = _ssl_context()
@@ -278,19 +287,121 @@ def indexer_query(index, body):
         raise _connection_error(error, 'connection_or_index_unavailable') from None
 
 
+def _bounded_text(value, default='', limit=1000):
+    if value is None or isinstance(value, (dict, list, tuple)):
+        return default
+    normalized = ' '.join(str(value).split())
+    return normalized[:limit] or default
+
+
+def _reference_urls(*values):
+    references = []
+    for value in values:
+        items = value if isinstance(value, (list, tuple)) else str(value or '').split(',')
+        for item in items:
+            candidate = str(item or '').strip()
+            if not candidate or len(candidate) > 1000:
+                continue
+            parsed = urllib.parse.urlsplit(candidate)
+            if parsed.scheme not in {'http', 'https'} or not parsed.netloc:
+                continue
+            if candidate not in references:
+                references.append(candidate)
+            if len(references) >= 5:
+                return references
+    return references
+
+
+def _upgrade_guidance(condition, package_name):
+    strict = re.match(r'^package\s+less\s+than\s+(.+)$', condition, re.IGNORECASE)
+    inclusive = re.match(r'^package\s+less\s+(?:or\s+)?equal\s+than\s+(.+)$', condition,
+                         re.IGNORECASE)
+    if strict:
+        threshold = _bounded_text(strict.group(1), limit=120)
+        return f'Atualizar {package_name} para {threshold} ou superior, se disponibilizado pelo fornecedor.'
+    if inclusive:
+        threshold = _bounded_text(inclusive.group(1), limit=120)
+        return f'Atualizar {package_name} para uma versão superior a {threshold}, se disponibilizada pelo fornecedor.'
+    if condition:
+        return (f'Atualizar {package_name} até que a versão instalada deixe de corresponder à condição '
+                f'vulnerável informada pela fonte: {condition}.')
+    return (f'Consultar o aviso do fornecedor de {package_name} e aplicar uma versão corrigida compatível; '
+            'a versão mínima segura não foi informada pela fonte.')
+
+
+def _mitigation_plan(vulnerability, package, condition):
+    name = _bounded_text(package.get('name'), 'o componente afetado', 160)
+    version = _bounded_text(package.get('version'), 'não informada', 160)
+    severity = str(vulnerability.get('severity') or '').lower()
+    under_evaluation = vulnerability.get('under_evaluation') is True
+    source_recommendation = _bounded_text(
+        vulnerability.get('remediation') or vulnerability.get('recommendation'), '', 1000)
+    upgrade = _upgrade_guidance(condition, name)
+    priority = ('Imediata' if severity == 'critical' else 'Alta' if severity == 'high'
+                else 'Planejada' if severity in {'medium', 'low'} else 'A classificar')
+    recommendation = source_recommendation or upgrade
+    if under_evaluation:
+        recommendation = (f'Confirmar a aplicabilidade com o fornecedor antes de alterar {name}; '
+                          'o registro ainda está sob avaliação na fonte de inteligência.')
+    steps = [
+        f'Confirmar se {name} {version} está instalado, em uso e exposto no contexto deste servidor.',
+        recommendation,
+        ('Testar a atualização em homologação, revisar dependências e manter um procedimento de reversão '
+         'antes da mudança em produção.'),
+        ('Se não houver correção compatível, reduzir a exposição do serviço, desabilitar a função vulnerável '
+         'ou aplicar controles compensatórios documentados.'),
+    ]
+    validation = [
+        f'Confirmar no inventário do sistema a nova versão de {name}.',
+        'Aguardar uma nova sincronização do inventário do agente Wazuh.',
+        'Consultar novamente o ativo e verificar se a ocorrência da CVE deixou o inventário atual.',
+        'Validar disponibilidade, logs e funções críticas após a mudança.',
+    ]
+    return {'priority': priority, 'recommendation': recommendation,
+            'steps': steps, 'validation': validation, 'under_evaluation': under_evaluation}
+
+
 def normalize_vulnerability(hit):
-    source = hit.get('_source', {})
-    vulnerability = source.get('vulnerability', {})
-    package = source.get('package', {})
-    return {'cve': vulnerability.get('id', 'Não informado'),
-            'severity': vulnerability.get('severity', 'Unknown'),
-            'package': package.get('name', 'Não informado'),
-            'version': package.get('version', 'Não informado'),
-            'description': vulnerability.get('description', ''),
-            'detected_at': vulnerability.get('detected_at'),
-            'status': vulnerability.get('status', 'Não informado'),
-            'reference': vulnerability.get('reference', ''),
-             'recommendation': 'Consultar o aviso do fabricante e aplicar a atualização compatível. A versão corrigida não foi validada pelo CyberGov.'}
+    source = hit.get('_source', {}) if isinstance(hit, dict) else {}
+    vulnerability = source.get('vulnerability', {}) if isinstance(source.get('vulnerability'), dict) else {}
+    package = source.get('package', {}) if isinstance(source.get('package'), dict) else {}
+    scanner = vulnerability.get('scanner', {}) if isinstance(vulnerability.get('scanner'), dict) else {}
+    score = vulnerability.get('score', {}) if isinstance(vulnerability.get('score'), dict) else {}
+    cve = _bounded_text(vulnerability.get('id'), 'Não informado', 80)
+    package_name = _bounded_text(package.get('name'), 'Não informado', 160)
+    version = _bounded_text(package.get('version'), 'Não informado', 160)
+    condition = _bounded_text(scanner.get('condition'), '', 300)
+    description = _bounded_text(
+        vulnerability.get('description') or vulnerability.get('title'), '', 2000)
+    if not description:
+        description = (f'O Wazuh correlacionou {package_name} {version} com {cve}' +
+                       (f' porque a versão corresponde a: {condition}.' if condition else '.') +
+                       ' Confirme a aplicabilidade no contexto do ativo antes de tratar como explorável.')
+    plan = _mitigation_plan(vulnerability, package, condition)
+    references = _reference_urls(vulnerability.get('reference'), scanner.get('reference'))
+    return {
+        'cve': cve,
+        'severity': _bounded_text(vulnerability.get('severity'), 'Unknown', 30),
+        'package': package_name,
+        'version': version,
+        'package_type': _bounded_text(package.get('type'), 'Não informado', 40),
+        'architecture': _bounded_text(package.get('architecture'), 'Não informada', 80),
+        'description': description,
+        'detected_at': _bounded_text(vulnerability.get('detected_at'), '', 80) or None,
+        'published_at': _bounded_text(vulnerability.get('published_at'), '', 80) or None,
+        'status': _bounded_text(vulnerability.get('status'), 'Detectada no inventário atual', 80),
+        'condition': condition or 'Condição não informada pela fonte',
+        'cvss_score': score.get('base') if isinstance(score.get('base'), (int, float)) else None,
+        'cvss_version': _bounded_text(score.get('version'), '', 20) or None,
+        'intelligence_source': _bounded_text(scanner.get('source'), 'Wazuh CTI', 120),
+        'references': references,
+        'reference': references[0] if references else '',
+        'recommendation': plan['recommendation'],
+        'mitigation_priority': plan['priority'],
+        'mitigation_steps': plan['steps'],
+        'validation_steps': plan['validation'],
+        'under_evaluation': plan['under_evaluation'],
+    }
 
 
 def normalize_severity(value):
@@ -303,14 +414,25 @@ def normalize_alert(hit):
     source = hit.get('_source', {}) if isinstance(hit, dict) else {}
     rule = source.get('rule', {}) if isinstance(source.get('rule'), dict) else {}
     data = source.get('data', {}) if isinstance(source.get('data'), dict) else {}
+    win = data.get('win', {}) if isinstance(data.get('win'), dict) else {}
+    win_event = win.get('eventdata', {}) if isinstance(win.get('eventdata'), dict) else {}
+    syscheck = source.get('syscheck', {}) if isinstance(source.get('syscheck'), dict) else {}
+    audit = syscheck.get('audit', {}) if isinstance(syscheck.get('audit'), dict) else {}
+    audit_process = audit.get('process', {}) if isinstance(audit.get('process'), dict) else {}
+    audit_user = audit.get('user', {}) if isinstance(audit.get('user'), dict) else {}
     groups = [str(value).lower() for value in rule.get('groups', []) if value]
     description = str(rule.get('description', '') or 'Evento sem descrição')[:500]
     searchable = ' '.join(groups + [description.lower()])
-    if any(value in searchable for value in ('authentication_failed', 'authentication failure',
-                                               'invalid user', 'failed password', 'login failed')):
+    if any(value in searchable for value in ('syscheck', 'file_integrity', 'fim',
+                                               'file added', 'file deleted', 'file modified')):
+        category = 'file_integrity'
+    elif any(value in searchable for value in ('authentication_failed', 'authentication failure',
+                                               'invalid user', 'failed password', 'login failed',
+                                               'logon failure', 'failed logon')):
         category = 'authentication_failure'
     elif any(value in searchable for value in ('authentication_success', 'accepted password',
                                                  'login success', 'successful login',
+                                                 'logon success', 'successful logon',
                                                  'user authentication success',
                                                  'authentication succeeded')):
         category = 'authentication_success'
@@ -320,27 +442,43 @@ def normalize_alert(hit):
         category = 'intrusion'
     elif any(value in searchable for value in ('configuration', 'policy', 'sca')):
         category = 'configuration'
+    elif any(value in searchable for value in ('sudo', 'privilege', 'user account', 'group account')):
+        category = 'privilege'
+    elif any(value in searchable for value in ('systemd', 'service started', 'service stopped',
+                                                 'service failed')):
+        category = 'service'
     else:
         category = 'other'
     return {
+        'event_id': str(hit.get('_id', '')),
         'timestamp': source.get('timestamp'),
         'level': rule.get('level'),
         'rule_id': str(rule.get('id', '')),
         'description': description,
         'category': category,
-        'source_ip': data.get('srcip') or data.get('src_ip') or data.get('source_ip'),
+        'source_ip': (data.get('srcip') or data.get('src_ip') or data.get('source_ip')
+                      or win_event.get('ipAddress') or win_event.get('sourceNetworkAddress')),
         'destination_ip': data.get('dstip') or data.get('dst_ip') or data.get('destination_ip'),
         'source_port': data.get('srcport') or data.get('src_port'),
         'destination_port': data.get('dstport') or data.get('dst_port'),
-        'user': data.get('srcuser') or data.get('dstuser') or data.get('user'),
+        'user': (data.get('srcuser') or data.get('dstuser') or data.get('user')
+                 or win_event.get('targetUserName') or win_event.get('subjectUserName')
+                 or audit_user.get('name') or audit_user.get('id')),
         'action': data.get('action'),
+        'file_path': syscheck.get('path'),
+        'change_type': syscheck.get('event'),
+        'process': audit_process.get('name') or audit_process.get('path'),
+        'location': source.get('location'),
+        'agent_name': (source.get('agent', {}).get('name')
+                       if isinstance(source.get('agent'), dict) else None),
     }
 
 
 def summarize_alerts(alerts):
     categories = {
         'authentication_failure': 0, 'authentication_success': 0,
-        'firewall': 0, 'intrusion': 0, 'configuration': 0, 'other': 0,
+        'firewall': 0, 'file_integrity': 0, 'intrusion': 0,
+        'configuration': 0, 'privilege': 0, 'service': 0, 'other': 0,
     }
     sources = {}
     for alert in alerts:
@@ -354,11 +492,14 @@ def summarize_alerts(alerts):
     return {'total': len(alerts), 'categories': categories, 'top_sources': top_sources}
 
 
-def _alert_results(query, size=100):
+def _alert_results(query, size=100, since='now-24h'):
+    short_window = re.fullmatch(r'now-(5|10|15|30|60)m', str(since))
+    if not short_window and since not in {'now-1h', 'now-24h', 'now-7d', 'now-30d'}:
+        raise WazuhError('invalid_event_period')
     result = indexer_query('wazuh-alerts*', {
         'size': size, 'track_total_hits': True,
         'sort': [{'timestamp': 'desc'}],
-        'query': {'bool': {'filter': [query, {'range': {'timestamp': {'gte': 'now-24h'}}}]}}
+        'query': {'bool': {'filter': [query, {'range': {'timestamp': {'gte': since}}}]}}
     })
     alerts = [normalize_alert(hit) for hit in result.get('hits', {}).get('hits', [])]
     total = result.get('hits', {}).get('total', 0)
@@ -367,7 +508,41 @@ def _alert_results(query, size=100):
             'event_summary': summarize_alerts(alerts), 'alerts': alerts}
 
 
-def network_asset_findings(source):
+def identity_authentication_events(window_minutes, size=1000):
+    """Return a complete, bounded authentication sample for the identity worker.
+
+    The worker fails closed when the matching event set exceeds ``size``.  The
+    query requires a decoded user field; events without an unambiguous identity
+    are intentionally ineligible for account actions.
+    """
+    try:
+        minutes = int(window_minutes)
+    except (TypeError, ValueError):
+        raise WazuhError('invalid_event_period') from None
+    if not 5 <= minutes <= 60 or not 1 <= int(size) <= 2000:
+        raise WazuhError('invalid_event_period')
+    user_fields = [
+        'data.srcuser', 'data.dstuser', 'data.user',
+        'data.win.eventdata.targetUserName', 'data.win.eventdata.subjectUserName',
+    ]
+    result = indexer_query('wazuh-alerts*', {
+        'size': int(size), 'track_total_hits': True, 'sort': [{'timestamp': 'desc'}],
+        'query': {'bool': {
+            'filter': [{'range': {'timestamp': {'gte': f'now-{minutes}m'}}}],
+            'minimum_should_match': 1,
+            'should': [{'exists': {'field': field}} for field in user_fields],
+        }},
+    })
+    total = result.get('hits', {}).get('total', 0)
+    count = total.get('value', 0) if isinstance(total, dict) else int(total or 0)
+    alerts = [normalize_alert(hit) for hit in result.get('hits', {}).get('hits', [])]
+    alerts = [item for item in alerts
+              if item.get('user') and item.get('category') in {
+                  'authentication_failure', 'authentication_success'}]
+    return {'events_total': count, 'events_truncated': count > int(size), 'alerts': alerts}
+
+
+def network_asset_findings(source, since='now-24h'):
     """Read agentless Syslog alerts for a firewall/network device by its sender address."""
     if not source or len(source) > 253:
         raise WazuhError('invalid_security_source')
@@ -378,33 +553,146 @@ def network_asset_findings(source):
         {'term': {'predecoder.hostname': source}},
         {'term': {'data.srcip': source}},
     ]}}
-    result = _alert_results(query)
+    result = _alert_results(query, since=since)
     result.update({'vulnerability_coverage': False, 'vulnerabilities_total': None,
                    'truncated': False, 'severity_counts': {}, 'severity_counts_complete': False,
                    'vulnerabilities': []})
     return result
 
 
+def asset_alerts(agent_id, since='now-24h'):
+    """Read only recent alerts for one Wazuh agent without querying CVE indices."""
+    if not str(agent_id).isdigit() or not 3 <= len(str(agent_id)) <= 8:
+        raise WazuhError('invalid_agent_id')
+    return _alert_results({'term': {'agent.id': str(agent_id)}}, since=since)
+
+
+def asset_vulnerability_page(agent_id, severity, after=None, size=25):
+    """Page through unique CVEs for one asset and severity.
+
+    The state index contains one document per affected package/version.  The
+    dashboard counters intentionally count unique CVE identifiers, so this
+    endpoint uses a composite aggregation with the same identity instead of
+    pretending that the first occurrence hits are the complete CVE list.
+    """
+    agent_id = str(agent_id)
+    if not agent_id.isdigit() or not 3 <= len(agent_id) <= 8:
+        raise WazuhError('invalid_agent_id')
+    canonical = normalize_severity(severity)
+    if canonical == 'Unknown' and str(severity).strip().lower() not in {'unknown', 'não informada', 'nao informada'}:
+        raise WazuhError('invalid_severity')
+    try:
+        page_size = int(size)
+    except (TypeError, ValueError):
+        raise WazuhError('invalid_page_size') from None
+    if not 1 <= page_size <= 50:
+        raise WazuhError('invalid_page_size')
+    if after is not None:
+        after = str(after).strip()
+        if not after or len(after) > 120 or not re.fullmatch(r'[A-Za-z0-9._:-]+', after):
+            raise WazuhError('invalid_page_cursor')
+
+    known_variants = [
+        value for name in ('Critical', 'High', 'Medium', 'Low')
+        for value in (name, name.lower(), name.upper())
+    ]
+    filters = [{'term': {'agent.id': agent_id}}]
+    if canonical == 'Unknown':
+        query = {'bool': {'filter': filters,
+                          'must_not': [{'terms': {'vulnerability.severity': known_variants}}]}}
+    else:
+        query = {'bool': {'filter': filters + [{'terms': {
+            'vulnerability.severity': [canonical, canonical.lower(), canonical.upper()]}}]}}
+    composite = {
+        'size': page_size + 1,
+        'sources': [{'cve': {'terms': {'field': 'vulnerability.id'}}}],
+    }
+    if after:
+        composite['after'] = {'cve': after}
+    result = indexer_query('wazuh-states-vulnerabilities*', {
+        'size': 0,
+        'query': query,
+        'aggs': {
+            'unique_cves': {'cardinality': {
+                'field': 'vulnerability.id', 'precision_threshold': 40000}},
+            'findings': {
+                'composite': composite,
+                'aggs': {'representative': {'top_hits': {
+                    'size': 1,
+                    'sort': [{'vulnerability.detected_at': 'desc'}],
+                }}},
+            },
+        },
+    })
+    aggregations = result.get('aggregations', {})
+    buckets = aggregations.get('findings', {}).get('buckets', [])
+    has_more = len(buckets) > page_size
+    visible = buckets[:page_size]
+    findings = []
+    for bucket in visible:
+        hits = bucket.get('representative', {}).get('hits', {}).get('hits', [])
+        if hits:
+            findings.append(normalize_vulnerability(hits[0]))
+    total = int(aggregations.get('unique_cves', {}).get('value', len(findings)))
+    next_after = visible[-1].get('key', {}).get('cve') if has_more and visible else None
+    return {
+        'vulnerabilities': findings,
+        'total': total,
+        'has_more': has_more,
+        'next_after': next_after,
+        'page_size': page_size,
+        'counting_method': 'unique_cve',
+    }
+
+
 def asset_findings(agent_id):
-    query = {'term': {'agent.id': agent_id}}
+    # This state index is Wazuh's current vulnerability inventory. In Wazuh
+    # 4.14 its documents may omit vulnerability.status entirely; Active/Solved
+    # belongs to event documents. Filtering the state index by that absent field
+    # would incorrectly hide real current findings.
+    query = {'term': {'agent.id': str(agent_id)}}
     vulnerabilities = indexer_query('wazuh-states-vulnerabilities*', {
         'size': 100, 'track_total_hits': True, 'query': query,
-        'aggs': {'severity_counts': {'terms': {
-            'field': 'vulnerability.severity', 'size': 10}}}})
-    alert_results = _alert_results(query)
+        'sort': [{'vulnerability.detected_at': 'desc'}],
+        'aggs': {
+            'unique_cves': {'cardinality': {
+                'field': 'vulnerability.id', 'precision_threshold': 40000}},
+            'affected_packages': {'cardinality': {
+                'field': 'package.name', 'precision_threshold': 40000}},
+            'severity_counts': {'terms': {
+                'field': 'vulnerability.severity', 'size': 10},
+                'aggs': {'unique_cves': {'cardinality': {
+                    'field': 'vulnerability.id', 'precision_threshold': 40000}}}},
+        }})
+    alert_results = _alert_results({'term': {'agent.id': str(agent_id)}})
     total = vulnerabilities['hits']['total']
-    count = total['value'] if isinstance(total, dict) else total
-    buckets = vulnerabilities.get('aggregations', {}).get('severity_counts', {}).get('buckets', [])
+    occurrences = total['value'] if isinstance(total, dict) else total
+    aggregations = vulnerabilities.get('aggregations', {})
+    unique = aggregations.get('unique_cves', {}).get('value', occurrences)
+    affected_packages = aggregations.get('affected_packages', {}).get('value')
+    buckets = aggregations.get('severity_counts', {}).get('buckets', [])
     severity_counts = {'Critical': 0, 'High': 0, 'Medium': 0, 'Low': 0, 'Unknown': 0}
     for bucket in buckets:
         severity = normalize_severity(bucket.get('key'))
-        severity_counts[severity] += int(bucket.get('doc_count', 0))
+        severity_counts[severity] += int(bucket.get('unique_cves', {}).get('value', bucket.get('doc_count', 0)))
     if not buckets:
         for hit in vulnerabilities['hits']['hits']:
             severity_counts[normalize_severity(
                 hit.get('_source', {}).get('vulnerability', {}).get('severity'))] += 1
-    return {'vulnerability_coverage': True, 'vulnerabilities_total': count, 'truncated': count > 100,
+    normalized, seen = [], set()
+    for hit in vulnerabilities['hits']['hits']:
+        finding = normalize_vulnerability(hit)
+        identity = (finding['cve'], finding['package'], finding['version'])
+        if identity not in seen:
+            seen.add(identity)
+            normalized.append(finding)
+    return {'vulnerability_coverage': True, 'vulnerabilities_total': int(unique),
+            'vulnerability_occurrences_total': int(occurrences),
+            'affected_packages_total': int(affected_packages) if affected_packages is not None else None,
+            'vulnerability_status': 'Current inventory',
+            'vulnerability_status_source': 'wazuh-states-vulnerabilities',
+            'truncated': occurrences > 100,
             'severity_counts': severity_counts,
-            'severity_counts_complete': bool(buckets) or count == 0,
-            'vulnerabilities': [normalize_vulnerability(hit) for hit in vulnerabilities['hits']['hits']],
+            'severity_counts_complete': bool(buckets) or occurrences == 0,
+            'vulnerabilities': normalized,
             **alert_results}

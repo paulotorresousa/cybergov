@@ -33,23 +33,36 @@ services:
       PGPORT: "5432"
       PGDATABASE: ${POSTGRES_DB}
       PGUSER: ${POSTGRES_USER}
-      PGPASSWORD: ${POSTGRES_PASSWORD}
       PROMETHEUS_URL: http://prometheus:9090
       LOKI_URL: http://loki:3100
-      CYBERGOV_ADMIN_TOKEN: ${CYBERGOV_ADMIN_TOKEN}
+      CYBERGOV_SESSION_SECONDS: ${CYBERGOV_SESSION_SECONDS:-28800}
+      CYBERGOV_SESSION_IDLE_SECONDS: ${CYBERGOV_SESSION_IDLE_SECONDS:-3600}
+      CYBERGOV_COOKIE_SECURE: ${CYBERGOV_COOKIE_SECURE:-false}
+      CYBERGOV_ALLOW_INSECURE_AUTH_SETUP: ${CYBERGOV_ALLOW_INSECURE_AUTH_SETUP:-false}
+      CYBERGOV_ALLOW_INSECURE_NOTIFICATION_SETUP: ${CYBERGOV_ALLOW_INSECURE_NOTIFICATION_SETUP:-false}
       TARGETS_DIRECTORY: /app/targets
       WAZUH_INDEXER_URL: ${WAZUH_INDEXER_URL:-}
       WAZUH_INDEXER_USER: ${WAZUH_INDEXER_USER:-}
-      WAZUH_INDEXER_PASSWORD: ${WAZUH_INDEXER_PASSWORD:-}
       WAZUH_CA_FILE: ${WAZUH_CA_FILE:-}
       WAZUH_API_URL: ${WAZUH_API_URL:-}
       WAZUH_API_USER: ${WAZUH_API_USER:-}
-      WAZUH_API_PASSWORD: ${WAZUH_API_PASSWORD:-}
       WAZUH_API_CA_FILE: ${WAZUH_API_CA_FILE:-}
       WAZUH_MANAGER_ADDRESS: ${WAZUH_MANAGER_ADDRESS:-}
+      CYBERGOV_ALLOW_INSECURE_IDENTITY_OPERATIONS: ${CYBERGOV_ALLOW_INSECURE_IDENTITY_OPERATIONS:-false}
+      IDENTITY_ALLOWED_NETWORKS: ${IDENTITY_ALLOWED_NETWORKS:-}
+      IDENTITY_CA_DIRECTORY: /app/security-certs
+      CYBERGOV_ALLOW_INSECURE_FIREWALL_OPERATIONS: ${CYBERGOV_ALLOW_INSECURE_FIREWALL_OPERATIONS:-false}
+      FIREWALL_ALLOWED_NETWORKS: ${FIREWALL_ALLOWED_NETWORKS:-}
+      FIREWALL_CA_DIRECTORY: /app/security-certs
     volumes:
       - asset_targets:/app/targets
       - ./security/certs:/app/security-certs:ro
+    secrets:
+      - postgres_password
+      - wazuh_indexer_password
+      - wazuh_api_password
+      - connector_key
+      - identity_bootstrap_password
     depends_on:
       postgres:
         condition: service_healthy
@@ -60,13 +73,66 @@ services:
       retries: 5
     networks: [app, monitoring, wazuh_security]
 
+  identity-worker:
+    build: ./app
+    command: ["python", "identity_worker.py"]
+    restart: unless-stopped
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGDATABASE: ${POSTGRES_DB}
+      PGUSER: ${POSTGRES_USER}
+      WAZUH_INDEXER_URL: ${WAZUH_INDEXER_URL:-}
+      WAZUH_INDEXER_USER: ${WAZUH_INDEXER_USER:-}
+      WAZUH_CA_FILE: ${WAZUH_CA_FILE:-}
+      IDENTITY_ALLOWED_NETWORKS: ${IDENTITY_ALLOWED_NETWORKS:-}
+      IDENTITY_CA_DIRECTORY: /app/security-certs
+      IDENTITY_AUTOMATION_POLL_SECONDS: ${IDENTITY_AUTOMATION_POLL_SECONDS:-60}
+    volumes:
+      - ./security/certs:/app/security-certs:ro
+    secrets:
+      - postgres_password
+      - wazuh_indexer_password
+      - connector_key
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [app, monitoring, wazuh_security]
+
+  trigger-worker:
+    build: ./app
+    command: ["python", "trigger_worker.py"]
+    restart: unless-stopped
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGDATABASE: ${POSTGRES_DB}
+      PGUSER: ${POSTGRES_USER}
+      PROMETHEUS_URL: http://prometheus:9090
+      WAZUH_INDEXER_URL: ${WAZUH_INDEXER_URL:-}
+      WAZUH_INDEXER_USER: ${WAZUH_INDEXER_USER:-}
+      WAZUH_CA_FILE: ${WAZUH_CA_FILE:-}
+      TRIGGER_POLL_SECONDS: ${TRIGGER_POLL_SECONDS:-60}
+    volumes:
+      - ./security/certs:/app/security-certs:ro
+    secrets:
+      - postgres_password
+      - wazuh_indexer_password
+      - connector_key
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [app, monitoring, wazuh_security]
+
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB}
       POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets:
+      - postgres_password
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -80,7 +146,11 @@ services:
     image: prometheuscommunity/postgres-exporter:v0.16.0
     restart: unless-stopped
     environment:
-      DATA_SOURCE_NAME: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
+      DATA_SOURCE_URI: postgres:5432/${POSTGRES_DB}?sslmode=disable
+      DATA_SOURCE_USER: ${POSTGRES_USER}
+      DATA_SOURCE_PASS_FILE: /run/secrets/postgres_password
+    secrets:
+      - postgres_password
     depends_on:
       postgres:
         condition: service_healthy
@@ -171,6 +241,18 @@ networks:
   wazuh_security:
     external: true
     name: ${WAZUH_DOCKER_NETWORK:-cybergov-wazuh_default}
+
+secrets:
+  postgres_password:
+    file: ${CYBERGOV_SECRETS_DIR:-/var/lib/cybergov/secrets}/postgres_password
+  wazuh_indexer_password:
+    file: ${CYBERGOV_SECRETS_DIR:-/var/lib/cybergov/secrets}/wazuh_indexer_password
+  wazuh_api_password:
+    file: ${CYBERGOV_SECRETS_DIR:-/var/lib/cybergov/secrets}/wazuh_api_password
+  connector_key:
+    file: ${CYBERGOV_SECRETS_DIR:-/var/lib/cybergov/secrets}/connector_key
+  identity_bootstrap_password:
+    file: ${CYBERGOV_SECRETS_DIR:-/var/lib/cybergov/secrets}/identity_bootstrap_password
 
 volumes:
   asset_targets:
