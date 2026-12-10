@@ -91,3 +91,9 @@ Consulte [CONTRIBUTING.md](CONTRIBUTING.md) antes de enviar alterações. As mud
 ## Portas publicadas
 
 São publicados somente o CyberGov (`8080`) e o portal educacional (`8081`). Banco, Prometheus e exporters permanecem nas redes internas do Docker. O Grafana não integra a implantação.
+
+## Equipe do projeto
+
+- [Paulo Torres](https://github.com/paulotorresousa)
+- [Victor Djalma](https://github.com/Victor-Djalma)
+- [Vinicius Marson](https://github.com/ViniMarson)
